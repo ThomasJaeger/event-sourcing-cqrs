@@ -356,6 +356,10 @@ beside them. `decks/README.md` describes what each one argues.
 The slide that matters is the one naming what event sourcing costs. Chapter 5 of the book is its
 long form, and this repository is what the decks are describing.
 
+## If this is your system
+
+This repository is MIT licensed, and you can adapt it without asking. Adapting it to a system you already run, with your experts in the room and someone accountable for the cutover, is a different job. That conversation starts with a free 1-hour consultation at <https://legacytomodern.com/book?source=github>. When the system warrants a deeper look, the next step is a fixed-scope assessment at <https://legacytomodern.com/legacy-software-assessment>.
+
 ## License
 
 MIT. See [LICENSE](./LICENSE).

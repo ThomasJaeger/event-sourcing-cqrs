@@ -52,3 +52,7 @@ The implementation the decks describe is this repository. If a slide raises a qu
 something works in practice, `docs/chapter-to-code-map.md` points from the book's chapters to the
 code that implements them, and `docs/adr/` records why each significant decision went the way it
 did.
+
+## If the deck has to name your system
+
+These slides are MIT licensed so you can present them yourself. When the argument has to name your constraints, your data, and your cutover, start with a free 1-hour consultation at <https://legacytomodern.com/book?source=github>. The paid next step, when a system warrants it, is a fixed-scope assessment at <https://legacytomodern.com/legacy-software-assessment>.
