@@ -1,6 +1,5 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
-using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
@@ -28,19 +27,12 @@ namespace EventSourcingCqrs.IntegrationTests.EventStoreProvider;
 // unit here is the container, not the table: this fixture boots one host against one LocalStack, and
 // the host's arm has no configuration key for a table name. Infrastructure.Tests' LocalStackFixture
 // hands out a fresh table per fact because it shares one container across a class; nothing here does.
-//
-// LocalStack is pinned to 4.14.0 for the reason ADR 0049 records: :latest exits 55 on a license check
-// unless an auth token is set, and the community edition is archived rather than superseded. Built
-// through the generic ContainerBuilder, which keeps this to the Testcontainers package the repository
-// already carries.
+
 public sealed class DynamoDbProviderApiFixture : IAsyncLifetime
 {
     private readonly PostgresFixture _postgres = new();
 
-    private readonly IContainer _localStack = new ContainerBuilder("localstack/localstack:4.14.0")
-        .WithPortBinding(4566, true)
-        .WithWaitStrategy(Wait.ForUnixContainer().UntilContainerIsHealthy())
-        .Build();
+    private readonly IContainer _localStack = LocalStackContainer.Create();
 
     public WebApplicationFactory<Program> Factory { get; private set; } = null!;
 
@@ -62,7 +54,7 @@ public sealed class DynamoDbProviderApiFixture : IAsyncLifetime
         await SeedAdminRoleAsync(ForwardedIdentityTestHeader.DefaultActorId);
 
         await _localStack.StartAsync();
-        ServiceUrl = $"http://{_localStack.Hostname}:{_localStack.GetMappedPublicPort(4566)}";
+        ServiceUrl = LocalStackContainer.ServiceUrl(_localStack);
 
         using var client = CreateClient();
         await new DynamoDbTableProvisioner(client, Microsoft.Extensions.Options.Options.Create(Options))

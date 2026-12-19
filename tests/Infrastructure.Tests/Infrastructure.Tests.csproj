@@ -38,6 +38,15 @@
   <ItemGroup>
     <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- Reuse the original, checksummed scripts for populated upgrade tests.
+       Keep these baselines at PostgreSQL 0029 and SQL Server 0006 as new migrations land. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\migrations\000?_*.sql;..\..\migrations\001?_*.sql;..\..\migrations\002?_*.sql"
+                      LogicalName="Tests.Upgrade.Postgres.%(FileName)%(Extension)" />
+    <EmbeddedResource Include="..\..\migrations\sqlserver\000?_*.sql"
+                      Exclude="..\..\migrations\sqlserver\0007_*.sql;..\..\migrations\sqlserver\0008_*.sql;..\..\migrations\sqlserver\0009_*.sql"
+                      LogicalName="Tests.Upgrade.SqlServer.%(FileName)%(Extension)" />
+  </ItemGroup>
   <!--
     Test-only migration sets for the two runners' version-ordering facts. The shipped
     migrations/ sets are contiguous and apply all-or-nothing, so neither state those facts

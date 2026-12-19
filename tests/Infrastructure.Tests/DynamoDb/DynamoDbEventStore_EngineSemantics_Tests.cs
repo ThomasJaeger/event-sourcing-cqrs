@@ -234,6 +234,38 @@ public class DynamoDbEventStore_EngineSemantics_Tests : IClassFixture<LocalStack
             .Should().Be(CancellationVerdict.Propagate);
     }
 
+    [Theory]
+    [InlineData(0, "ValidationError", CancellationVerdict.Propagate)]
+    [InlineData(1, "ThrottlingError", CancellationVerdict.Propagate)]
+    [InlineData(2, "ProvisionedThroughputExceeded", CancellationVerdict.Propagate)]
+    [InlineData(1, "TransactionConflict", CancellationVerdict.Contention)]
+    [InlineData(3, "TransactionConflict", CancellationVerdict.Contention)]
+    public void Only_a_failed_condition_has_the_meaning_of_its_item_index(
+        int index, string code, CancellationVerdict expected)
+    {
+        var reasons = ReasonsWithFailureAt(index, itemCount: 4);
+        reasons[index].Code = code;
+        DynamoDbCancellationTranslator.Translate(reasons, eventCount: 1).Should().Be(expected);
+    }
+
+    [Fact]
+    public void A_structural_error_wins_over_a_simultaneous_condition_failure()
+    {
+        var reasons = ReasonsWithFailureAt(1, itemCount: 4);
+        reasons[2].Code = "ValidationError";
+        DynamoDbCancellationTranslator.Translate(reasons, eventCount: 1)
+            .Should().Be(CancellationVerdict.Propagate);
+    }
+
+    [Fact]
+    public void Missing_or_incomplete_reasons_preserve_the_original_cancellation()
+    {
+        DynamoDbCancellationTranslator.Translate(ReasonsWithFailureAt(0, itemCount: 2), eventCount: 1)
+            .Should().Be(CancellationVerdict.Propagate);
+        DynamoDbCancellationTranslator.Translate(null, eventCount: 1)
+            .Should().Be(CancellationVerdict.Propagate);
+    }
+
     private static List<CancellationReason> ReasonsWithFailureAt(int failedIndex, int itemCount)
         => Enumerable.Range(0, itemCount)
             .Select(i => i == failedIndex

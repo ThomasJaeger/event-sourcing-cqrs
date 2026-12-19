@@ -32,6 +32,25 @@ public class SqlServerIdempotencyStoreTests : IClassFixture<SqlServerFixture>
         (await store.ExistsAsync(WellKnownTenants.Default, "Exact-Key", default)).Should().BeTrue();
         (await store.ExistsAsync(WellKnownTenants.Default, "exact-key", default)).Should().BeFalse();
         (await store.ExistsAsync(WellKnownTenants.Default, "Exact-Key ", default)).Should().BeFalse();
+        (await store.TryRecordAsync(WellKnownTenants.Default, "exact-key", "AdjustInventory", default))
+            .Should().BeTrue();
+        (await store.TryRecordAsync(WellKnownTenants.Default, "Exact-Key ", "AdjustInventory", default))
+            .Should().BeTrue();
+        (await store.ExistsAsync(WellKnownTenants.Default, "exact-key", default)).Should().BeTrue();
+        (await store.ExistsAsync(WellKnownTenants.Default, "Exact-Key ", default)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Distinct_unicode_keys_do_not_collapse_in_a_non_utf8_database()
+    {
+        var store = await NewStoreAsync();
+        var tenant = WellKnownTenants.Default;
+        const string first = "retry-東京-🚀";
+        const string second = "retry-京都-🚀";
+        (await store.TryRecordAsync(tenant, first, "PlaceOrder", default)).Should().BeTrue();
+        (await store.ExistsAsync(tenant, first, default)).Should().BeTrue();
+        (await store.ExistsAsync(tenant, second, default)).Should().BeFalse();
+        (await store.TryRecordAsync(tenant, second, "PlaceOrder", default)).Should().BeTrue();
     }
 
     [Fact]
@@ -189,12 +208,13 @@ public class SqlServerIdempotencyStoreTests : IClassFixture<SqlServerFixture>
             "SELECT @tenant, @key, @command_type " +
             "WHERE NOT EXISTS ( " +
             "    SELECT 1 FROM event_store.command_idempotency WITH (UPDLOCK, HOLDLOCK) " +
-            "    WHERE tenant_id = @tenant AND idempotency_key = @key)",
+            "    WHERE tenant_id = @tenant AND idempotency_key_bytes = @bytes)",
             connection,
             transaction);
         cmd.Parameters.Add("@tenant", SqlDbType.UniqueIdentifier).Value = WellKnownTenants.Default.Value;
-        cmd.Parameters.Add("@key", SqlDbType.VarChar, 200).Value = key;
-        cmd.Parameters.Add("@command_type", SqlDbType.VarChar, 200).Value = "PlaceOrder";
+        cmd.Parameters.Add("@bytes", SqlDbType.VarBinary, 200).Value = System.Text.Encoding.UTF8.GetBytes(key);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 200).Value = key;
+        cmd.Parameters.Add("@command_type", SqlDbType.NVarChar, -1).Value = "PlaceOrder";
         await cmd.ExecuteNonQueryAsync();
     }
 

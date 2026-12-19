@@ -17,6 +17,22 @@ public class InProcessMessageDispatcherTests
     private static readonly DateTime At = new(2026, 5, 14, 9, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public async Task Dispatch_awaits_the_cleanup_of_an_async_only_scoped_handler()
+    {
+        var handler = new RecordingHandler("scoped", []);
+        await using var services = new ServiceCollection()
+            .AddScoped<IEventHandler<TestDispatchEvent>>(_ => handler)
+            .AddSingleton<ICurrentTenantAccessor>(new TestKit.StubTenantAccessor())
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var dispatcher = new InProcessMessageDispatcher(services);
+
+        await dispatcher.DispatchAsync(Message(new TestDispatchEvent("go")), default);
+
+        handler.LastContext.Should().NotBeNull();
+        handler.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task DispatchAsync_builds_EventContext_from_the_outbox_message()
     {
         var handler = new RecordingHandler("only", []);
@@ -203,8 +219,16 @@ public class InProcessMessageDispatcherTests
 
     public sealed record TestDispatchEvent(string Note) : IDomainEvent;
 
-    public sealed class RecordingHandler : IEventHandler<TestDispatchEvent>
+    public sealed class RecordingHandler : IEventHandler<TestDispatchEvent>, IAsyncDisposable
     {
+        public bool Disposed { get; private set; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            Disposed = true;
+        }
+
         private readonly string _name;
         private readonly List<string> _invocationLog;
 

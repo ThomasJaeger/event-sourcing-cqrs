@@ -1,14 +1,8 @@
 namespace EventSourcingCqrs.Domain.Abstractions;
 
-// Base class for event-sourced process managers, separate from AggregateRoot
-// per ADR 0012. A PM consumes events from aggregates, records its own
-// transitions as IProcessManagerEvent instances on a dedicated stream, and
-// rehydrates by replaying that stream. The vocabulary diverges from
-// AggregateRoot deliberately: RecordTransition rather than Raise, and the
-// GetUncommittedEvents/MarkCommitted split rather than the aggregate's single
-// DequeueUncommittedEvents, so the two families read differently at the call
-// site. The StreamId is the typed ADR 0011 identifier, supplied at
-// construction and immutable; the repository's factory passes it in.
+// Process managers record their own transitions in a dedicated stream (ADR 0012).
+// A repository snapshots the pending batch and acknowledges exactly that batch
+// after persistence, just as it does for aggregates.
 public abstract class ProcessManager
 {
     private readonly List<IProcessManagerEvent> _uncommitted = [];
@@ -38,12 +32,11 @@ public abstract class ProcessManager
         }
     }
 
-    public IReadOnlyList<IProcessManagerEvent> GetUncommittedEvents() => _uncommitted;
+    public IReadOnlyList<IProcessManagerEvent> GetUncommittedEvents() => _uncommitted.ToArray();
 
-    // Cleared by the repository only after a successful append, so a persist
-    // failure leaves the buffer intact for a retry. The deliberate contrast
-    // with AggregateRoot.DequeueUncommittedEvents, which returns and clears in
-    // one call (ADR 0012).
+    internal void MarkCommitted(int count) => _uncommitted.RemoveRange(0, count);
+
+    // Explicitly acknowledge the whole buffer for callers managing their own persistence.
     public void MarkCommitted() => _uncommitted.Clear();
 
     protected abstract void Apply(IProcessManagerEvent @event);

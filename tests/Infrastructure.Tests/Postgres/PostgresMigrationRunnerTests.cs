@@ -17,6 +17,36 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
     }
 
     [Fact]
+    public async Task Upgrading_a_populated_customer_summary_preserves_all_four_decimal_places()
+    {
+        var connectionString = await _fixture.CreateDatabaseAsync();
+        var options = new MigrationRunnerOptions { ConnectionString = connectionString };
+        var baseline = new MigrationRunner(typeof(PostgresMigrationRunnerTests).Assembly, "Tests.Upgrade.Postgres.");
+        await baseline.RunPendingAsync(options, default);
+        (await ReadSchemaMigrationsAsync(connectionString)).Should().HaveCount(29);
+
+        var customer = Guid.NewGuid();
+        await ExecuteAsync(connectionString, """
+            INSERT INTO read_models.customer_summary
+                (customer_id, order_count, lifetime_value_amount, lifetime_value_currency, last_order_utc, last_updated_utc)
+            VALUES (@customer, 1, 60000000000000.1234, 'USD', now(), now())
+            """, cmd => cmd.Parameters.AddWithValue("customer", customer));
+
+        var runner = new MigrationRunner(EventStorePostgresMigrations.Assembly, EventStorePostgresMigrations.ResourcePrefix);
+        await runner.RunPendingAsync(options, default);
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var update = new NpgsqlCommand("""
+            UPDATE read_models.customer_summary
+            SET order_count = order_count + 1, lifetime_value_amount = lifetime_value_amount + 60000000000000.1234
+            WHERE customer_id = @customer
+            RETURNING lifetime_value_amount
+            """, connection);
+        update.Parameters.AddWithValue("customer", customer);
+        (await update.ExecuteScalarAsync()).Should().Be(120000000000000.2468m);
+    }
+
+    [Fact]
     public async Task First_run_applies_all_migrations_in_order_to_empty_database()
     {
         var connStr = await _fixture.CreateDatabaseAsync();
@@ -76,7 +106,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         pendingDef.Should().Contain("sent_utc IS NULL");
 
         var rows = await ReadSchemaMigrationsAsync(connStr);
-        rows.Should().HaveCount(29);
+        rows.Should().HaveCount(30);
         rows[0].Version.Should().Be(1);
         rows[0].Name.Should().Be("initial_event_store");
         rows[0].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
@@ -164,6 +194,9 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         rows[28].Version.Should().Be(29);
         rows[28].Name.Should().Be("create_inventory_sku_registry");
         rows[28].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
+        rows[29].Version.Should().Be(30);
+        rows[29].Name.Should().Be("widen_customer_lifetime_value");
+        rows[29].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
 
         log.Should().Contain("Applying 0001 initial_event_store.");
         log.Should().Contain("Applying 0002 add_outbox_global_position.");
@@ -194,7 +227,8 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         log.Should().Contain("Applying 0027 tenant_scoped_order_list_keys.");
         log.Should().Contain("Applying 0028 tenant_scoped_order_id_to_payment_id_key.");
         log.Should().Contain("Applying 0029 create_inventory_sku_registry.");
-        log.Should().Contain("Applied 29 migration(s).");
+        log.Should().Contain("Applying 0030 widen_customer_lifetime_value.");
+        log.Should().Contain("Applied 30 migration(s).");
     }
 
     [Fact]
@@ -214,7 +248,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             new MigrationRunnerOptions { ConnectionString = connStr, Log = log.Add },
             CancellationToken.None);
 
-        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(29);
+        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(30);
         log.Should().Contain("No pending migrations.");
     }
 
@@ -270,11 +304,11 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         }
         await Task.WhenAll(taskA, taskB);
 
-        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(29);
+        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(30);
 
         // Across the two logs combined: exactly one "Applying 0001..." and
         // exactly one "No pending migrations." One runner applies the whole
-        // pending batch (0001 through 0029); the other sees nothing pending.
+        // pending batch (0001 through 0030); the other sees nothing pending.
         // That signature is what the advisory lock produces and nothing else does.
         var combined = logA.Concat(logB).ToList();
         combined.Count(m => m == "Applying 0001 initial_event_store.").Should().Be(1);
@@ -326,7 +360,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             new MigrationRunnerOptions { ConnectionString = connStr, DryRun = true, Log = log.Add },
             CancellationToken.None);
 
-        log.Should().Contain("Dry run: 29 migration(s) pending.");
+        log.Should().Contain("Dry run: 30 migration(s) pending.");
         log.Should().Contain(m => m.EndsWith("0001 initial_event_store"));
         log.Should().Contain(m => m.EndsWith("0002 add_outbox_global_position"));
         log.Should().Contain(m => m.EndsWith("0003 initial_read_models"));
@@ -356,6 +390,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         log.Should().Contain(m => m.EndsWith("0027 tenant_scoped_order_list_keys"));
         log.Should().Contain(m => m.EndsWith("0028 tenant_scoped_order_id_to_payment_id_key"));
         log.Should().Contain(m => m.EndsWith("0029 create_inventory_sku_registry"));
+        log.Should().Contain(m => m.EndsWith("0030 widen_customer_lifetime_value"));
 
         (await TableExistsAsync(connStr, "event_store.events")).Should().BeFalse();
         (await TableExistsAsync(connStr, "event_store.schema_migrations")).Should().BeFalse();

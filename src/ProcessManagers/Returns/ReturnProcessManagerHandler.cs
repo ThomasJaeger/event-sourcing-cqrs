@@ -103,11 +103,9 @@ public sealed class ReturnProcessManagerHandler : IProcessManagerHandler<Shipmen
         }
     }
 
-    // Restocks each returned line in parallel. Returns true when every line
-    // succeeded; on any failure it marks the PM Stuck (saved) and returns false.
-    // A mid-fan-out failure leaves prior successful AdjustInventory dispatches in
-    // place: there is no de-restock, so the Stuck reason names the failed lines and
-    // how many were restocked, and operational tooling triages from there.
+    // A missing SKU or domain rejection marks the return Stuck. Record the
+    // successful restocks for triage. A storage conflict escapes for retry
+    // with the same per-line receipts, preserving work that already committed.
     private async Task<bool> RestockAsync(
         ReturnProcessManager pm,
         Shipment shipment,
@@ -115,34 +113,24 @@ public sealed class ReturnProcessManagerHandler : IProcessManagerHandler<Shipmen
         StreamId stream,
         CancellationToken ct)
     {
-        var results = await Task.WhenAll(shipment.Lines.Select(async line =>
+        Task RestockLineAsync(ShipmentLine line, Guid inventoryId) => _bus.SendAsync(
+            new AdjustInventory(inventoryId, line.Quantity, $"Restock for returned order {shipment.OrderId}."),
+            causing, Actor, IdempotencyKeys.ForProcessManager(stream, ReturnSteps.Restock, line.LineId), ct);
+
+        var failures = new List<string>();
+        await foreach (var (line, inventoryId, rejection) in
+            InventoryLineDispatch.RunAsync(shipment.Lines, _skuLookup, RestockLineAsync, ct))
         {
-            var inventoryId = await _skuLookup.GetInventoryIdAsync(line.Sku, ct);
             if (inventoryId is null)
-            {
-                return (line, inventoryId, outcome: (CommandOutcome?)null);
-            }
-
-            var outcome = await _bus.TrySendAsync(
-                new AdjustInventory(
-                    inventoryId.Value, line.Quantity, $"Restock for returned order {shipment.OrderId}."),
-                causing, Actor,
-                IdempotencyKeys.ForProcessManager(stream, ReturnSteps.Restock, line.LineId), ct);
-            return (line, inventoryId, outcome: (CommandOutcome?)outcome);
-        }));
-
-        var failures = results
-            .Where(r => r.inventoryId is null || !r.outcome!.IsSuccess)
-            .ToList();
-        if (failures.Count == 0)
-        {
-            return true;
+                failures.Add($"line {line.LineId:N}: no inventory mapping for SKU {line.Sku}");
+            else if (rejection is not null)
+                failures.Add($"line {line.LineId:N}: {rejection.Message}");
         }
+        if (failures.Count == 0)
+            return true;
 
-        var detail = string.Join("; ", failures.Select(r => r.inventoryId is null
-            ? $"line {r.line.LineId:N}: no inventory mapping for SKU {r.line.Sku}"
-            : $"line {r.line.LineId:N}: {r.outcome!.Failure!.Message}"));
-        var restocked = results.Length - failures.Count;
+        var detail = string.Join("; ", failures);
+        var restocked = shipment.Lines.Count - failures.Count;
         pm.MarkStuck(
             $"Restock for order {shipment.OrderId} could not complete: {detail}. " +
             $"{restocked} line(s) were restocked and are not reversed.");

@@ -12,6 +12,7 @@ using EventSourcingCqrs.Domain.SharedKernel;
 using EventSourcingCqrs.IntegrationTests.Commands.Billing;
 using EventSourcingCqrs.IntegrationTests.Commands.Fulfillment;
 using EventSourcingCqrs.IntegrationTests.Commands.Sales;
+using EventSourcingCqrs.TestInfrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -176,7 +177,8 @@ internal static class CrossTenantCommandCases
         var defaultStream = StreamId.ForAggregate<TAggregate>(WellKnownTenants.Default, id);
         var otherStream = StreamId.ForAggregate<TAggregate>(OtherTenant, id);
 
-        await EventStoreSeed.AppendAsync(eventStore, otherStream, [twinCreatingEvent], OtherTenant);
+        var seed = new HostEventSeed(fixture.Factory.Services, SeededAt, "integration-test-seed");
+        await seed.AppendAsync(otherStream, [twinCreatingEvent], OtherTenant);
         await seedDefaultPrecondition(client, eventStore);
 
         var response = await client.PostCommandAsync(

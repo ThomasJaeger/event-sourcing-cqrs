@@ -86,7 +86,6 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         using var scope = _fixture.Factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
         var tracer = sp.GetRequiredService<ICorrelationTracer>();
-        var eventStore = sp.GetRequiredService<IEventStore>();
 
         var correlationId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
@@ -94,12 +93,12 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         var orderStream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
         var otherStream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, otherOrderId);
 
-        await SeedAggregateAsync(eventStore, orderStream, correlationId, WellKnownTenants.Default,
+        await SeedAggregateAsync(sp, orderStream, correlationId, WellKnownTenants.Default,
             [
                 new OrderDrafted(orderId, Guid.NewGuid(), SeedTime, "web"),
                 new OrderPlaced(orderId, Guid.NewGuid(), new Money(20m, Currency.USD), SeedTime.AddHours(1)),
             ]);
-        await SeedAggregateAsync(eventStore, otherStream, correlationId, WellKnownTenants.Default,
+        await SeedAggregateAsync(sp, otherStream, correlationId, WellKnownTenants.Default,
             [new OrderDrafted(otherOrderId, Guid.NewGuid(), SeedTime.AddHours(2), "web")]);
 
         var view = await tracer.TraceCorrelationAsync(correlationId.ToString(), CancellationToken.None);
@@ -131,7 +130,6 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         using var scope = _fixture.Factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
         var tracer = sp.GetRequiredService<ICorrelationTracer>();
-        var eventStore = sp.GetRequiredService<IEventStore>();
         var jsonOptions = sp.GetRequiredService<JsonSerializerOptions>();
 
         var correlationId = Guid.NewGuid();
@@ -140,7 +138,7 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         var pmStream = StreamId.ForProcessManager(
             StreamPrefixes.OrderFulfillmentPm, WellKnownTenants.Default, orderId);
 
-        await SeedAggregateAsync(eventStore, orderStream, correlationId, WellKnownTenants.Default,
+        await SeedAggregateAsync(sp, orderStream, correlationId, WellKnownTenants.Default,
             [new OrderPlaced(orderId, Guid.NewGuid(), new Money(20m, Currency.USD), SeedTime)]);
         await SeedProcessManagerAsync(pmStream, correlationId, WellKnownTenants.Default, jsonOptions);
 
@@ -162,7 +160,6 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         using var scope = _fixture.Factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
         var tracer = sp.GetRequiredService<ICorrelationTracer>();
-        var eventStore = sp.GetRequiredService<IEventStore>();
 
         var correlationId = Guid.NewGuid();
         var defaultOrderId = Guid.NewGuid();
@@ -170,9 +167,9 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         var defaultStream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, defaultOrderId);
         var otherStream = StreamId.ForAggregate<Order>(OtherTenant, otherOrderId);
 
-        await SeedAggregateAsync(eventStore, defaultStream, correlationId, WellKnownTenants.Default,
+        await SeedAggregateAsync(sp, defaultStream, correlationId, WellKnownTenants.Default,
             [new OrderDrafted(defaultOrderId, Guid.NewGuid(), SeedTime, "web")]);
-        await SeedAggregateAsync(eventStore, otherStream, correlationId, OtherTenant,
+        await SeedAggregateAsync(sp, otherStream, correlationId, OtherTenant,
             [new OrderDrafted(otherOrderId, Guid.NewGuid(), SeedTime.AddHours(1), "web")]);
 
         var view = await tracer.TraceCorrelationAsync(correlationId.ToString(), CancellationToken.None);
@@ -189,7 +186,6 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
     {
         using var scope = _fixture.Factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
-        var eventStore = sp.GetRequiredService<IEventStore>();
 
         // The seam's own cap is 500, and seeding past it is not a reasonable integration seed. Construct the
         // seam over the host's real port with a cap of 2 instead: the port's cap-plus-one mechanics are
@@ -200,7 +196,7 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
         var correlationId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
         var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
-        await SeedAggregateAsync(eventStore, stream, correlationId, WellKnownTenants.Default,
+        await SeedAggregateAsync(sp, stream, correlationId, WellKnownTenants.Default,
             [
                 new OrderDrafted(orderId, Guid.NewGuid(), SeedTime, "web"),
                 new OrderPlaced(orderId, Guid.NewGuid(), new Money(20m, Currency.USD), SeedTime.AddHours(1)),
@@ -218,20 +214,18 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
 
     private const string SeedSource = "correlation-tracer-test-seed";
 
-    // Aggregate rows seed through the host-resolved event store, so the host's own registries and JSON
-    // options write them. EventStoreSeed cannot serve here: its BuildEnvelope is private and stamps a fresh
-    // Guid.NewGuid() correlation per event, and a trace needs one chosen correlation across every row.
-    private static async Task SeedAggregateAsync(
-        IEventStore eventStore,
-        StreamId streamId,
-        Guid correlationId,
-        TenantId tenant,
+    // Keep one chosen correlation across all rows using the host's current write schema.
+    private static Task SeedAggregateAsync(
+        IServiceProvider services, StreamId streamId, Guid correlationId, TenantId tenant,
         IReadOnlyList<IDomainEvent> events)
     {
-        var envelopes = events
-            .Select((payload, i) => BuildEnvelope(streamId, i + 1, payload, correlationId, tenant))
-            .ToList();
-        await eventStore.AppendAsync(streamId, expectedVersion: 0, envelopes, CancellationToken.None);
+        var schemas = services.GetRequiredService<ICurrentEventSchemaVersions>();
+        var envelopes = events.Select((payload, i) =>
+        {
+            var metadata = BuildMetadata(Guid.NewGuid(), correlationId, tenant, SeedTime.AddMinutes(i + 1));
+            return EventEnvelope.ForAppend(streamId, i + 1, payload, metadata, schemas);
+        }).ToArray();
+        return services.GetRequiredService<IEventStore>().AppendAsync(streamId, 0, envelopes, CancellationToken.None);
     }
 
     // Process-manager rows cannot seed through the host-resolved store. The AdminConsole composes no
@@ -268,23 +262,6 @@ public class CorrelationTracerTests : IClassFixture<AdminConsoleAdmitFixture>
 
         await store.AppendProcessManagerEventsAsync(
             pmStream, expectedVersion: 0, [envelope], CancellationToken.None);
-    }
-
-    private static EventEnvelope BuildEnvelope(
-        StreamId streamId, int streamVersion, IDomainEvent payload, Guid correlationId, TenantId tenant)
-    {
-        var eventId = Guid.NewGuid();
-        var occurredUtc = SeedTime.AddMinutes(streamVersion);
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: streamVersion,
-            EventId: eventId,
-            EventType: payload.GetType().Name,
-            EventVersion: 1,
-            Payload: payload,
-            Metadata: BuildMetadata(eventId, correlationId, tenant, occurredUtc),
-            OccurredUtc: occurredUtc,
-            GlobalPosition: 0);
     }
 
     private static EventMetadata BuildMetadata(

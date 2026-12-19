@@ -51,6 +51,15 @@ public sealed class OrderFulfillmentProcessManagerTests
     }
 
     [Fact]
+    public void Consumers_cannot_erase_recorded_reservations_through_the_read_only_view()
+    {
+        var pm = Started();
+        pm.RecordLineReserved(Guid.NewGuid(), "sku", 1, Guid.NewGuid());
+        (pm.Reservations is IDictionary<Guid, ReservationLineState> { IsReadOnly: false })
+            .Should().BeFalse();
+    }
+
+    [Fact]
     public void RecordPaymentAuthorized_moves_to_awaiting_inventory()
     {
         var pm = Started();

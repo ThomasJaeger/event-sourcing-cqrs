@@ -35,6 +35,52 @@ public sealed class LoggingBehaviorTests
     }
 
     [Fact]
+    public async Task A_version_conflict_is_a_correlated_outcome_without_an_error_stack()
+    {
+        var context = new StubCommandContext { CorrelationId = Guid.NewGuid() };
+        var logger = new RecordingLogger<LoggingCommandBehavior<DoThing>>();
+        var behavior = new LoggingCommandBehavior<DoThing>(
+            logger, new StubCommandContextAccessor { Current = context });
+        var conflict = new ConcurrencyException(StreamId.Parse($"order:{Guid.NewGuid():N}"), 17);
+
+        Func<Task> act = () => behavior.HandleAsync(new DoThing(), () => Task.FromException(conflict), default);
+
+        (await act.Should().ThrowAsync<ConcurrencyException>()).Which.Should().BeSameAs(conflict);
+        var log = logger.Entries.Should().ContainSingle().Which;
+        log.Level.Should().Be(LogLevel.Information);
+        log.Exception.Should().BeNull();
+        log.Message.Should().Contain("DoThing").And.Contain("conflict").And.Contain("17")
+            .And.Contain(context.CorrelationId.ToString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_a_caller_requested_cancellation_is_a_normal_dispatch_outcome(bool cancelled)
+    {
+        var token = new CancellationToken(cancelled);
+        var exception = new OperationCanceledException(token);
+        var commands = new RecordingLogger<LoggingCommandBehavior<DoThing>>();
+        var queries = new RecordingLogger<LoggingQueryBehavior<Echo, string>>();
+        var command = new LoggingCommandBehavior<DoThing>(commands, new StubCommandContextAccessor());
+        var query = new LoggingQueryBehavior<Echo, string>(queries);
+        Func<Task> send = () => command.HandleAsync(new DoThing(), () => Task.FromException(exception), token);
+        Func<Task> ask = () => query.HandleAsync(new Echo("private"), () => Task.FromException<string>(exception), token);
+
+        (await send.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(exception);
+        (await ask.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(exception);
+
+        var level = cancelled ? LogLevel.Information : LogLevel.Error;
+        var commandLog = commands.Entries.Should().ContainSingle().Which;
+        var queryLog = queries.Entries.Should().ContainSingle().Which;
+        commandLog.Level.Should().Be(level);
+        queryLog.Level.Should().Be(level);
+        commandLog.Exception.Should().BeSameAs(cancelled ? null : exception);
+        queryLog.Exception.Should().BeSameAs(cancelled ? null : exception);
+        queryLog.Message.Should().NotContain("private");
+    }
+
+    [Fact]
     public async Task LoggingCommandBehavior_logs_failure_and_rethrows_when_next_throws()
     {
         var accessor = new StubCommandContextAccessor { Current = new StubCommandContext() };

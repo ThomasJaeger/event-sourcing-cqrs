@@ -48,6 +48,9 @@ public sealed class AdminConsoleAdmitFixture : IAsyncLifetime
                     .AddScheme<AuthenticationSchemeOptions, AdminTestAuthHandler>(
                         AdminTestAuthHandler.SchemeName, _ => { }));
         });
+        // Blazor persists antiforgery state during prerendering. An HTTP
+        // request can return 200 while that step fails for secure cookies.
+        Factory.ClientOptions.BaseAddress = new Uri("https://localhost");
     }
 
     // Mirrors ApiFixture.SeedRoleAsync: one current-roles row keyed on the actor, storing the role as

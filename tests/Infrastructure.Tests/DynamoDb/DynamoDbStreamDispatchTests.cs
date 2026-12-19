@@ -10,6 +10,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Xunit;
+using Dynamo = Amazon.DynamoDBv2;
+using Table = Amazon.DynamoDBv2.Model;
 
 namespace EventSourcingCqrs.Infrastructure.Tests.DynamoDb;
 
@@ -31,8 +33,8 @@ namespace EventSourcingCqrs.Infrastructure.Tests.DynamoDb;
 // RED for the intended reason, at the cost of a poll budget rather than an immediate throw.
 //
 // The first five facts below append before starting the service, so the startup drain alone
-// satisfies them and they cannot tell a working wake from an inert one. The three at the bottom
-// exist because of that: they append after the service settles and pin the stream as the trigger.
+// satisfies them and they cannot tell a working wake from an inert one. The remaining facts
+// check the live trigger, startup ordering and recovery during stream outages.
 public class DynamoDbStreamDispatchTests
     : IClassFixture<LocalStackFixture>, IClassFixture<PostgresFixture>
 {
@@ -382,12 +384,54 @@ public class DynamoDbStreamDispatchTests
     }
 
     [Fact]
+    public async Task Missing_stream_discovery_drains_from_the_checkpoint_until_the_stream_recovers()
+    {
+        await using var harness = await DynamoDbStreamHarness.CreateAsync(_localStack, _postgres, withStream: false);
+        var stream = ContractEnvelopes.NewStreamId();
+        var first = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("already delivered"));
+        var second = ContractEnvelopes.Build(stream, 2, new ContractOrderNoted("waiting at startup"));
+        var third = ContractEnvelopes.Build(stream, 3, new ContractOrderNoted("after startup"));
+        var fourth = ContractEnvelopes.Build(stream, 4, new ContractOrderNoted("stream restored"));
+        await harness.Store.AppendAsync(stream, 0, [first, second], default);
+        await harness.SeedCheckpointAsync(1);
+
+        var dispatcher = new DynamoDbRecordingDispatcher();
+        var log = new DispatchObservationLog();
+        using var recording = new RecordingStreamsDecorator(harness.Streams, log);
+        using var service = harness.CreateService(dispatcher,
+            streams: recording,
+            options: new DynamoDbStreamDispatchOptions { ReconnectBackoff = TimeSpan.FromMilliseconds(250) });
+        await service.StartAsync(default);
+        try
+        {
+            (await PollForCheckpointAsync(harness, 2)).Should().Be(2);
+            await harness.Store.AppendAsync(stream, 2, [third], default);
+            (await PollForCheckpointAsync(harness, 3)).Should().Be(3);
+            dispatcher.Received.Select(m => m.EventId).Should().Equal(second.EventId, third.EventId);
+            log.Count(DispatchObservation.IteratorAcquired).Should().Be(0);
+
+            await harness.EnableStreamAsync();
+            await recording.FirstRead.WaitAsync(PollBudget);
+            var previousWakes = log.Count(DispatchObservation.RecordsReturned);
+            await harness.Store.AppendAsync(stream, 3, [fourth], default);
+            (await PollForCheckpointAsync(harness, 4)).Should().Be(4);
+            log.Count(DispatchObservation.RecordsReturned).Should().BeGreaterThan(previousWakes);
+            dispatcher.Received.Select(m => m.EventId).Should().Equal(second.EventId, third.EventId, fourth.EventId);
+        }
+        finally
+        {
+            await service.StopAsync(default);
+        }
+    }
+
+    [Fact]
     public async Task A_broken_stream_delivers_nothing_within_the_reconnect_period()
     {
         // The fault fact: proves the wake is load-bearing rather than decorative by removing only
         // the wake. Every GetRecords throws; everything else reaches LocalStack.
         //
-        // ReconnectBackoff is set past the budget on purpose. The loop's fault restart drains, and
+        // Allow an initially enabling stream to come online within PollBudget. Once GetRecords
+        // actually fails, the reconnect interval must exceed QuietBudget. The restart drains, and
         // that restart drain is real degraded-mode availability rather than a defect: with a broken
         // stream, events still reach projections once per backoff. This fact holds the backoff open
         // so the budget lands inside one restart period, which is where the wake's absence is
@@ -395,21 +439,23 @@ public class DynamoDbStreamDispatchTests
         await using var harness = await DynamoDbStreamHarness.CreateAsync(_localStack, _postgres);
         var log = new DispatchObservationLog();
         var dispatcher = new DynamoDbRecordingDispatcher();
-        var service = harness.CreateService(
+        using var faulting = new FaultingStreamsDecorator(harness.Streams);
+        using var service = harness.CreateService(
             dispatcher,
-            streams: new FaultingStreamsDecorator(harness.Streams),
+            streams: faulting,
             store: new CountingEventStore(harness.Store, log),
             options: new DynamoDbStreamDispatchOptions
             {
-                ReconnectBackoff = TimeSpan.FromMinutes(5),
+                ReconnectBackoff = TimeSpan.FromSeconds(8),
             });
 
         using var cts = new CancellationTokenSource();
         await service.StartAsync(cts.Token);
         try
         {
-            await SettleAsync(log);
+            await faulting.GetRecordsAttempted.WaitAsync(PollBudget);
             var settledReads = log.Count(DispatchObservation.FeedRead);
+            settledReads.Should().BeGreaterThan(0, "the startup drain finished before the stream fault");
 
             var stream = ContractEnvelopes.NewStreamId();
             await harness.Store.AppendAsync(stream, 0,
@@ -446,6 +492,7 @@ public class DynamoDbStreamDispatchTests
             last = reads;
             await Task.Delay(SettleInterval);
         }
+        throw new TimeoutException("The startup drain did not settle before the observation window.");
     }
 
     // Where the settled prefix ends, so a fact can assert on what the loop did afterwards.
@@ -558,7 +605,7 @@ internal sealed class DynamoDbStreamHarness : IAsyncDisposable
     public ICheckpointStore CheckpointStore { get; }
 
     public static async Task<DynamoDbStreamHarness> CreateAsync(
-        LocalStackFixture localStack, PostgresFixture postgres)
+        LocalStackFixture localStack, PostgresFixture postgres, bool withStream = true)
     {
         var tableName = LocalStackFixture.NewTableName();
 
@@ -581,6 +628,26 @@ internal sealed class DynamoDbStreamHarness : IAsyncDisposable
             var store = provider.GetRequiredService<IEventStore>();
             var client = provider.GetRequiredService<Amazon.DynamoDBv2.IAmazonDynamoDB>();
             var streams = provider.GetRequiredService<IAmazonDynamoDBStreams>();
+            if (!withStream)
+            {
+                // An existing table can accept appends while Streams is unavailable.
+                // Exercise that state on the actual engine with a streamless table.
+                await client.CreateTableAsync(new Table.CreateTableRequest
+                {
+                    TableName = tableName,
+                    AttributeDefinitions =
+                    [
+                        new(DynamoDbSchema.PartitionKeyAttribute, Dynamo.ScalarAttributeType.S),
+                        new(DynamoDbSchema.SortKeyAttribute, Dynamo.ScalarAttributeType.N),
+                    ],
+                    KeySchema =
+                    [
+                        new(DynamoDbSchema.PartitionKeyAttribute, Dynamo.KeyType.HASH),
+                        new(DynamoDbSchema.SortKeyAttribute, Dynamo.KeyType.RANGE),
+                    ],
+                    BillingMode = Dynamo.BillingMode.PAY_PER_REQUEST,
+                });
+            }
             await provider.GetRequiredService<DynamoDbTableProvisioner>()
                 .EnsureTableAsync(CancellationToken.None);
 
@@ -618,6 +685,17 @@ internal sealed class DynamoDbStreamHarness : IAsyncDisposable
 
     // The live Streams client the harness composed, for a fact that wants to decorate it.
     public IAmazonDynamoDBStreams Streams => _streams;
+
+    public Task EnableStreamAsync()
+        => _client.UpdateTableAsync(new Table.UpdateTableRequest
+        {
+            TableName = _tableName,
+            StreamSpecification = new Table.StreamSpecification
+            {
+                StreamEnabled = true,
+                StreamViewType = Dynamo.StreamViewType.KEYS_ONLY,
+            },
+        });
 
     // Every committed position on the log partition, PM rows included: the stretch a dispatch
     // checkpoint has to advance across spans both append paths.

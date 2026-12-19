@@ -5,18 +5,17 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.InMemory;
 
 public sealed class InMemoryEventStore : IEventStore
 {
+    // One critical section covers the version check, position allocation and
+    // publication of a whole batch. Readers copy under the same lock and release
+    // it before returning to a consumer that may await or append another event.
+    private readonly Lock _gate = new();
     private readonly Dictionary<StreamId, List<EventEnvelope>> _streams = [];
+    private readonly Dictionary<StreamId, List<ProcessManagerEventEnvelope>> _pmStreams = [];
 
-    // Append order across all streams. The in-memory store assigns
-    // GlobalPosition the way PostgreSQL IDENTITY does: monotonic, from 1. This
-    // keeps the teaching scaffolding a faithful model of the real adapter.
+    // PM events share the same position sequence as aggregate events but never
+    // enter the feed (ADR 0013). The first committed event draws position 1.
     private readonly List<EventEnvelope> _global = [];
     private long _nextGlobalPosition = 1;
-
-    // PM events share the global-position counter with aggregate events
-    // (faithful to Postgres's single IDENTITY across the events table) but
-    // enumerate separately; _global skips positions assigned to PM events.
-    private readonly Dictionary<StreamId, List<ProcessManagerEventEnvelope>> _pmStreams = [];
 
     public Task AppendAsync(
         StreamId streamId,
@@ -24,26 +23,19 @@ public sealed class InMemoryEventStore : IEventStore
         IReadOnlyList<EventEnvelope> events,
         CancellationToken ct)
     {
-        if (!_streams.TryGetValue(streamId, out var stream))
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        lock (_gate)
         {
-            stream = [];
-            _streams[streamId] = stream;
+            ct.ThrowIfCancellationRequested();
+            if (batch.Length == 0) return Task.CompletedTask;
+            var stream = StreamForAppend(_streams, streamId, expectedVersion);
+            foreach (var envelope in batch)
+            {
+                var positioned = envelope with { GlobalPosition = _nextGlobalPosition++ };
+                stream.Add(positioned);
+                _global.Add(positioned);
+            }
         }
-
-        if (stream.Count != expectedVersion)
-        {
-            throw new ConcurrencyException(streamId, expectedVersion);
-        }
-
-        // Write-path envelopes arrive with GlobalPosition 0; the store stamps
-        // the real position here so reads return the shape Postgres returns.
-        foreach (var envelope in events)
-        {
-            var positioned = envelope with { GlobalPosition = _nextGlobalPosition++ };
-            stream.Add(positioned);
-            _global.Add(positioned);
-        }
-
         return Task.CompletedTask;
     }
 
@@ -51,58 +43,35 @@ public sealed class InMemoryEventStore : IEventStore
         StreamId streamId,
         int fromVersion = 0,
         CancellationToken ct = default)
+        => ReadAsync(_streams, streamId, fromVersion, ct);
+
+    public IAsyncEnumerable<EventEnvelope> ReadAllAsync(
+        long fromPosition, CancellationToken ct = default)
+        => ReadWindowAsync(null, fromPosition, long.MaxValue, ct);
+
+    public IAsyncEnumerable<EventEnvelope> ReadAllForTenantAsync(
+        TenantId tenant, long fromPosition, long toPositionInclusive, CancellationToken ct = default)
     {
-        if (!_streams.TryGetValue(streamId, out var stream))
-        {
-            return Task.FromResult<IReadOnlyList<EventEnvelope>>(Array.Empty<EventEnvelope>());
-        }
-
-        if (fromVersion <= 0)
-        {
-            return Task.FromResult<IReadOnlyList<EventEnvelope>>(stream.ToArray());
-        }
-
-        return Task.FromResult<IReadOnlyList<EventEnvelope>>(stream.Skip(fromVersion).ToArray());
+        ArgumentNullException.ThrowIfNull(tenant);
+        return ReadWindowAsync(tenant, fromPosition, toPositionInclusive, ct);
     }
 
-    public async IAsyncEnumerable<EventEnvelope> ReadAllAsync(
-        long fromPosition,
-        [EnumeratorCancellation] CancellationToken ct = default)
+    private async IAsyncEnumerable<EventEnvelope> ReadWindowAsync(
+        TenantId? tenant, long fromPosition, long toPositionInclusive,
+        [EnumeratorCancellation] CancellationToken ct)
     {
         await Task.CompletedTask;
-
-        // _global is already in ascending GlobalPosition order; skip the prefix
-        // at or below fromPosition (exclusive) and yield the rest.
-        foreach (var envelope in _global)
+        EventEnvelope[] snapshot;
+        lock (_gate)
         {
-            if (envelope.GlobalPosition <= fromPosition)
-            {
-                continue;
-            }
-
             ct.ThrowIfCancellationRequested();
-            yield return envelope;
+            snapshot = _global.Where(e => e.GlobalPosition > fromPosition
+                && e.GlobalPosition <= toPositionInclusive
+                && (tenant is null || e.Metadata.Tenant == tenant)).ToArray();
         }
-    }
 
-    public async IAsyncEnumerable<EventEnvelope> ReadAllForTenantAsync(
-        TenantId tenant, long fromPosition, long toPositionInclusive,
-        [EnumeratorCancellation] CancellationToken ct = default)
-    {
-        await Task.CompletedTask;
-
-        // PM events never enter _global, so a scan of _global is already pm-free; filter
-        // by the event's tenant and the (fromPosition, toPositionInclusive] window to
-        // match the Postgres feed.
-        foreach (var envelope in _global)
+        foreach (var envelope in snapshot)
         {
-            if (envelope.GlobalPosition <= fromPosition
-                || envelope.GlobalPosition > toPositionInclusive
-                || envelope.Metadata.Tenant != tenant)
-            {
-                continue;
-            }
-
             ct.ThrowIfCancellationRequested();
             yield return envelope;
         }
@@ -114,24 +83,15 @@ public sealed class InMemoryEventStore : IEventStore
         IReadOnlyList<ProcessManagerEventEnvelope> events,
         CancellationToken ct)
     {
-        if (!_pmStreams.TryGetValue(streamId, out var stream))
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        lock (_gate)
         {
-            stream = [];
-            _pmStreams[streamId] = stream;
+            ct.ThrowIfCancellationRequested();
+            if (batch.Length == 0) return Task.CompletedTask;
+            var stream = StreamForAppend(_pmStreams, streamId, expectedVersion);
+            foreach (var envelope in batch)
+                stream.Add(envelope with { GlobalPosition = _nextGlobalPosition++ });
         }
-
-        if (stream.Count != expectedVersion)
-        {
-            throw new ConcurrencyException(streamId, expectedVersion);
-        }
-
-        // Draws from the shared counter but stays out of _global, so ReadAllAsync
-        // never yields PM events.
-        foreach (var envelope in events)
-        {
-            stream.Add(envelope with { GlobalPosition = _nextGlobalPosition++ });
-        }
-
         return Task.CompletedTask;
     }
 
@@ -148,18 +108,27 @@ public sealed class InMemoryEventStore : IEventStore
                 nameof(streamId));
         }
 
-        if (!_pmStreams.TryGetValue(streamId, out var stream))
-        {
-            return Task.FromResult<IReadOnlyList<ProcessManagerEventEnvelope>>(
-                Array.Empty<ProcessManagerEventEnvelope>());
-        }
+        return ReadAsync(_pmStreams, streamId, fromVersion, ct);
+    }
 
-        if (fromVersion <= 0)
-        {
-            return Task.FromResult<IReadOnlyList<ProcessManagerEventEnvelope>>(stream.ToArray());
-        }
+    private static List<T> StreamForAppend<T>(
+        Dictionary<StreamId, List<T>> streams, StreamId streamId, int expectedVersion)
+    {
+        streams.TryGetValue(streamId, out var stream);
+        if ((stream?.Count ?? 0) != expectedVersion)
+            throw new ConcurrencyException(streamId, expectedVersion);
+        return stream ?? (streams[streamId] = []);
+    }
 
-        return Task.FromResult<IReadOnlyList<ProcessManagerEventEnvelope>>(
-            stream.Skip(fromVersion).ToArray());
+    private Task<IReadOnlyList<T>> ReadAsync<T>(
+        Dictionary<StreamId, List<T>> streams, StreamId streamId, int fromVersion, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyList<T>>(streams.TryGetValue(streamId, out var stream)
+                ? stream.Skip(fromVersion).ToArray()
+                : []);
+        }
     }
 }

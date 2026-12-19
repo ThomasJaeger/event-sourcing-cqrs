@@ -12,17 +12,12 @@ namespace EventSourcingCqrs.Application;
 public sealed class SnapshottingEventStoreRepository<TAggregate, TSnapshot> : IEventStoreRepository<TAggregate>
     where TAggregate : AggregateRoot, ISnapshotSource<TSnapshot>, new()
 {
-    private readonly IEventStore _store;
-    private readonly ICommandContextAccessor _accessor;
-    private readonly ICurrentTenantAccessor _tenantAccessor;
-    private readonly ICurrentEventSchemaVersions _currentVersions;
+    private readonly EventStoreRepository<TAggregate> _repository;
     private readonly ISnapshotStore _snapshotStore;
     private readonly int _snapshotSchemaVersion;
     private readonly ILogger<SnapshottingEventStoreRepository<TAggregate, TSnapshot>> _logger;
     private readonly int _snapshotInterval;
 
-    // The directive lists the interval before the logger; C# requires the defaulted parameter to be
-    // last, so the logger precedes the interval here. Nothing else about the dependency set moves.
     public SnapshottingEventStoreRepository(
         IEventStore store,
         ICommandContextAccessor accessor,
@@ -41,76 +36,58 @@ public sealed class SnapshottingEventStoreRepository<TAggregate, TSnapshot> : IE
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentOutOfRangeException.ThrowIfNegative(snapshotSchemaVersion);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(snapshotInterval);
-        _store = store;
-        _accessor = accessor;
-        _tenantAccessor = tenantAccessor;
-        _currentVersions = currentVersions;
+        _repository = new EventStoreRepository<TAggregate>(store, accessor, tenantAccessor, currentVersions);
         _snapshotStore = snapshotStore;
         _snapshotSchemaVersion = snapshotSchemaVersion;
         _logger = logger;
         _snapshotInterval = snapshotInterval;
     }
 
-    // Ask the snapshot store at the schema version this repository was composed for. A hit seats a
-    // pristine aggregate at the memento's version and replays only the tail after it; a miss (absent, or
-    // a schema the caller cannot consume) is a full replay from version 0, byte-for-byte the base's read.
     public async Task<TAggregate?> LoadAsync(Guid id, CancellationToken ct)
     {
-        var streamId = StreamId.ForAggregate<TAggregate>(ResolveTenant(), id);
-        // Check durable receipts even when the event precedes the snapshot.
-        // The metadata lookup does not replace snapshot-plus-tail rehydration.
-        await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
-        var snapshot = await _snapshotStore.LoadAsync<TSnapshot>(streamId, _snapshotSchemaVersion, ct);
-        if (snapshot is null)
-        {
-            return await FullReplayAsync(streamId, ct);
-        }
+        var streamId = _repository.StreamFor(id);
+        var restored = await TryRestoreAsync(streamId, id, ct);
+        // Receipt checks and reading the event stream are authoritative. Keep
+        // them outside the snapshot fallback so failures propagate unchanged.
+        var loaded = await _repository.ReplayAsync(streamId, restored, ct);
+        if (restored is null || loaded is not null) return loaded;
 
-        var aggregate = new TAggregate();
-        aggregate.RestoreFrom(snapshot.Snapshot, snapshot.StreamVersion);
-        var tail = await _store.ReadStreamAsync(streamId, fromVersion: snapshot.StreamVersion, ct);
-        foreach (var envelope in tail)
-        {
-            aggregate.ApplyHistoric(envelope.Payload);
-        }
-        return aggregate;
+        _logger.LogWarning(
+            "Snapshot version {Version} is missing from {StreamId}. Replaying the full stream.",
+            restored.Version, streamId.Value);
+        return await _repository.ReplayAsync(streamId, restored: null, ct);
     }
 
-    // Append exactly as the base does, then capture a memento when the append moved the stream into a
-    // new snapshot-interval bucket. The append is durable before the capture runs and the capture never
-    // fails the command: a snapshot is a cache, so a store that is down costs a warning, not the write.
-    public async Task SaveAsync(TAggregate aggregate, CancellationToken ct)
+    private async Task<TAggregate?> TryRestoreAsync(StreamId streamId, Guid id, CancellationToken ct)
     {
-        var events = aggregate.DequeueUncommittedEvents();
-        if (events.Count == 0)
-        {
-            return;
-        }
-
-        var postVersion = aggregate.Version;
-        var expectedVersion = postVersion - events.Count;
-        var tenant = ResolveTenant();
-        var streamId = StreamId.ForAggregate<TAggregate>(tenant, aggregate.Id);
-        var envelopes = BuildEnvelopes(streamId, expectedVersion, events, tenant);
-        // Check before append as well: creation handlers do not load, and a
-        // concurrent retry may have loaded after the first operation committed.
-        if (!string.IsNullOrWhiteSpace(_accessor.Current?.IdempotencyKey))
-        {
-            await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
-        }
         try
         {
-            await _store.AppendAsync(streamId, expectedVersion, envelopes, ct);
-        }
-        catch (ConcurrencyException)
-        {
-            await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
-            throw;
-        }
+            var snapshot = await _snapshotStore.LoadAsync<TSnapshot>(streamId, _snapshotSchemaVersion, ct);
+            if (snapshot is null) return null;
+            if (snapshot.StreamVersion <= 0)
+                throw new InvalidDataException("A snapshot must represent at least one committed event.");
 
-        if (postVersion / _snapshotInterval > expectedVersion / _snapshotInterval)
+            var restored = new TAggregate();
+            restored.RestoreFrom(snapshot.Snapshot, snapshot.StreamVersion);
+            if (restored.Id != id || restored.Version != snapshot.StreamVersion)
+                throw new InvalidDataException("The restored aggregate does not match the snapshot identity or version.");
+            return restored;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await CaptureAsync(streamId, aggregate, postVersion, ct);
+            _logger.LogWarning(ex, "Cannot restore snapshot for {StreamId}. Replaying the full stream.", streamId.Value);
+            return null;
+        }
+    }
+
+    public async Task SaveAsync(TAggregate aggregate, CancellationToken ct)
+    {
+        var append = await _repository.AppendPendingAsync(aggregate, ct);
+        // Never label later, unsaved changes with the version of an earlier append.
+        if (append is { } saved && aggregate.Version == saved.After
+            && saved.After / _snapshotInterval > saved.Before / _snapshotInterval)
+        {
+            await CaptureAsync(saved.Stream, aggregate, saved.After, ct);
         }
     }
 
@@ -134,78 +111,4 @@ public sealed class SnapshottingEventStoreRepository<TAggregate, TSnapshot> : IE
                 postVersion);
         }
     }
-
-    private async Task<TAggregate?> FullReplayAsync(StreamId streamId, CancellationToken ct)
-    {
-        var envelopes = await _store.ReadStreamAsync(streamId, fromVersion: 0, ct);
-        CommittedCommandGuard.Check(envelopes.Select(e => e.Metadata), _accessor.Current);
-        if (envelopes.Count == 0)
-        {
-            return null;
-        }
-
-        var aggregate = new TAggregate();
-        foreach (var envelope in envelopes)
-        {
-            aggregate.ApplyHistoric(envelope.Payload);
-        }
-        return aggregate;
-    }
-
-    // Duplicated from EventStoreRepository rather than shared: that class is sealed with private
-    // helpers, so reusing this write path would mean widening its surface (an internal seam or an
-    // extracted collaborator plus a refactor of the base). Per the directive's fallback the write path
-    // is duplicated here and flagged; a later slice can extract a shared envelope factory both call.
-    private TenantId ResolveTenant()
-        => _tenantAccessor.Current
-            ?? (_accessor.Current is null ? WellKnownTenants.Default : throw new MissingTenantContextException());
-
-    private IReadOnlyList<EventEnvelope> BuildEnvelopes(
-        StreamId streamId,
-        int baseVersion,
-        IReadOnlyList<IDomainEvent> events,
-        TenantId tenant)
-    {
-        var context = _accessor.Current;
-        var envelopes = new EventEnvelope[events.Count];
-        EventMetadata? previous = null;
-        for (int i = 0; i < events.Count; i++)
-        {
-            var @event = events[i];
-            EventMetadata metadata;
-            if (previous is null)
-            {
-                metadata = context is null
-                    ? BuildFallbackMetadata()
-                    : EventMetadata.ForCommand(context, tenant);
-            }
-            else
-            {
-                var occurredUtc = context?.UtcNow().UtcDateTime ?? DateTime.UtcNow;
-                metadata = previous.ForCausedEvent(occurredUtc);
-            }
-            envelopes[i] = new EventEnvelope(
-                StreamId: streamId,
-                StreamVersion: baseVersion + i + 1,
-                EventId: metadata.EventId,
-                EventType: @event.GetType().Name,
-                EventVersion: _currentVersions.CurrentVersionFor(@event.GetType().Name),
-                Payload: @event,
-                Metadata: metadata,
-                OccurredUtc: metadata.OccurredUtc,
-                GlobalPosition: 0);
-            previous = metadata;
-        }
-        return envelopes;
-    }
-
-    private static EventMetadata BuildFallbackMetadata()
-        => new(
-            EventId: Guid.NewGuid(),
-            CorrelationId: Guid.Empty,
-            CausationId: Guid.Empty,
-            ActorId: Guid.Empty,
-            Source: "Workers",
-            OccurredUtc: DateTime.UtcNow,
-            Tenant: WellKnownTenants.Default);
 }

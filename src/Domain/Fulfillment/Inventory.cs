@@ -14,16 +14,17 @@ public sealed class Inventory : AggregateRoot
     public int TotalAdjusted => _totalAdjusted;
     public int Reserved => _reservations.Sum(r => r.Quantity);
     public int Available => _totalAdjusted - Reserved;
-    public IReadOnlyList<ReservationLine> Reservations => _reservations;
+    public IReadOnlyList<ReservationLine> Reservations { get; }
 
     // Public for event-sourced rehydration. Use Inventory.Create(...) to create
     // a new per-SKU inventory aggregate from a command. The per-SKU boundary
     // means the caller is responsible for the 1:1 InventoryId-to-SKU mapping;
     // routing invariants live at the dispatch layer, not here.
-    public Inventory() { }
+    public Inventory() => Reservations = _reservations.AsReadOnly();
 
     public static Inventory Create(Guid inventoryId, string sku, DateTime utcNow)
     {
+        CommandInput.RequireId(inventoryId, "Inventory id");
         if (string.IsNullOrWhiteSpace(sku))
         {
             throw new DomainException("Cannot create inventory: SKU must be non-empty.");
@@ -40,6 +41,7 @@ public sealed class Inventory : AggregateRoot
     // realism pass could revisit.
     public void Adjust(int quantityDelta, string reason, DateTime utcNow)
     {
+        EnsureInitialized();
         if (quantityDelta == 0)
         {
             throw new DomainException($"Cannot adjust inventory {_sku}: delta must be non-zero.");
@@ -62,6 +64,9 @@ public sealed class Inventory : AggregateRoot
 
     public void Reserve(Guid orderId, Guid lineId, int quantity, DateTime utcNow)
     {
+        EnsureInitialized();
+        CommandInput.RequireId(orderId, "Order id");
+        CommandInput.RequireId(lineId, "Reservation line id");
         if (quantity <= 0)
         {
             throw new DomainException($"Cannot reserve from inventory {_sku}: quantity must be positive.");
@@ -81,6 +86,7 @@ public sealed class Inventory : AggregateRoot
 
     public void Release(Guid lineId, string reason, DateTime utcNow)
     {
+        EnsureInitialized();
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new DomainException(

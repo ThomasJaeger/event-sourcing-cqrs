@@ -8,8 +8,10 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace EventSourcingCqrs.IntegrationTests.Middleware;
@@ -33,6 +35,40 @@ public class ExceptionMappingMiddlewareTests
                 }))
             .StartAsync();
         return host.GetTestClient();
+    }
+
+    [Fact]
+    public async Task A_client_disconnect_is_not_mapped_to_an_internal_server_error()
+    {
+        var token = new CancellationToken(canceled: true);
+        var context = new DefaultHttpContext { RequestAborted = token };
+        var middleware = new ExceptionMappingMiddleware(
+            _ => Task.FromCanceled(token), NullLogger<ExceptionMappingMiddleware>.Instance);
+
+        Func<Task> run = () => middleware.InvokeAsync(context);
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        context.Response.StatusCode.Should().Be(200);
+    }
+
+    [Fact]
+    public async Task An_error_after_the_response_has_started_keeps_the_original_exception()
+    {
+        var context = new DefaultHttpContext();
+        context.Features.Set<IHttpResponseFeature>(new StartedResponse());
+        var error = new DomainException("late failure");
+        var middleware = new ExceptionMappingMiddleware(
+            _ => throw error, NullLogger<ExceptionMappingMiddleware>.Instance);
+
+        Func<Task> run = () => middleware.InvokeAsync(context);
+
+        (await run.Should().ThrowAsync<DomainException>()).Which.Should().BeSameAs(error);
+        context.Response.StatusCode.Should().Be(200);
+    }
+
+    private sealed class StartedResponse : HttpResponseFeature
+    {
+        public override bool HasStarted => true;
     }
 
     [Fact]
@@ -102,6 +138,7 @@ public class ExceptionMappingMiddlewareTests
         raw.Should().NotContain("secret detail");
         var body = JsonSerializer.Deserialize<JsonElement>(raw);
         body.GetProperty("code").GetString().Should().Be("INTERNAL");
+        body.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
     }
 
     [Theory]

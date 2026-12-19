@@ -10,6 +10,22 @@ namespace EventSourcingCqrs.Application.Tests;
 public sealed class CommandBusTests
 {
     [Fact]
+    public async Task Dispatch_awaits_the_cleanup_of_an_async_only_scoped_handler()
+    {
+        var handler = new RecordingHandler();
+        await using var services = new ServiceCollection()
+            .AddScoped<ICommandHandler<DoThing>>(_ => handler)
+            .AddSingleton<ICommandContextAccessor, AsyncLocalCommandContextAccessor>()
+            .AddSingleton<ICurrentTenantAccessor, AsyncLocalCurrentTenantAccessor>()
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        await new CommandBus(services).SendAsync(new DoThing("hello"), default(CancellationToken));
+
+        handler.Received.Should().NotBeNull();
+        handler.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task SendAsync_dispatches_to_registered_handler()
     {
         var handler = new RecordingHandler();
@@ -76,8 +92,16 @@ public sealed class CommandBusTests
 
     private sealed record DoThing(string Payload) : ICommand;
 
-    private sealed class RecordingHandler : ICommandHandler<DoThing>
+    private sealed class RecordingHandler : ICommandHandler<DoThing>, IAsyncDisposable
     {
+        public bool Disposed { get; private set; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            Disposed = true;
+        }
+
         public DoThing? Received { get; private set; }
         public CancellationToken ReceivedToken { get; private set; }
 

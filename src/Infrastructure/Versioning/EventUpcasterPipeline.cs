@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using EventSourcingCqrs.Domain.Abstractions;
 
@@ -18,6 +19,7 @@ public sealed class EventUpcasterPipeline : ICurrentEventSchemaVersions
     private readonly EventTypeRegistry _registry;
     private readonly Dictionary<Type, Link> _byFrom = [];
     private readonly Dictionary<Type, Link> _byTo = [];
+    private readonly ConcurrentDictionary<string, IReadOnlyList<Type>> _chains = new(StringComparer.Ordinal);
 
     public EventUpcasterPipeline(EventTypeRegistry registry, IEnumerable<object> upcasters)
     {
@@ -95,14 +97,19 @@ public sealed class EventUpcasterPipeline : ICurrentEventSchemaVersions
         return current;
     }
 
+    public string StorageNameFor(Type eventType) => _registry.NameFor(eventType);
+
     // The current schema version for a storage name: the number of shapes in its chain, which is
     // the link count plus one. A registered name with no upcasters is version 1.
     public int CurrentVersionFor(string storageName)
         => ChainFor(storageName).Count;
 
-    // The ordered shapes for a storage name, oldest first, ending at the registered current type.
-    // An unknown name fails through the registry's UnknownEventTypeException.
+    // Resolve, upcast and version stamping share an immutable chain. Only names
+    // that resolve in the registry enter the cache, bounding it by registered types.
     private IReadOnlyList<Type> ChainFor(string storageName)
+        => _chains.GetOrAdd(storageName, static (name, pipeline) => pipeline.BuildChain(name), this);
+
+    private IReadOnlyList<Type> BuildChain(string storageName)
     {
         var terminal = _registry.TypeFor(storageName);
         var chain = new List<Type> { terminal };

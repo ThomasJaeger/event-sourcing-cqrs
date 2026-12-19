@@ -31,7 +31,7 @@ public class SqlServerDelayQueueTests : IClassFixture<SqlServerFixture>
 
         await queue.ScheduleAsync(
             new TestTimeout(Guid.NewGuid()), FireAt, stream, "await-payment",
-            CausingEvent(correlationId, causationId), Pm, "key-1", CancellationToken.None);
+            CausingEvent(correlationId, causationId), Pm, "key-東京-🚀", CancellationToken.None);
 
         var rows = await ReadRowsAsync(connStr, stream.Value, "await-payment");
         rows.Should().ContainSingle();
@@ -41,7 +41,7 @@ public class SqlServerDelayQueueTests : IClassFixture<SqlServerFixture>
         row.CausationId.Should().Be(causationId);
         row.ActorId.Should().Be(Pm.Id);
         row.ServiceName.Should().Be(Pm.ServiceName);
-        row.IdempotencyKey.Should().Be("key-1");
+        row.IdempotencyKey.Should().Be("key-東京-🚀");
         row.DispatchedAtUtc.Should().BeNull();
         row.CancelledAtUtc.Should().BeNull();
     }

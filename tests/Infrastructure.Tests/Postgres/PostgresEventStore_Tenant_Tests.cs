@@ -34,7 +34,7 @@ public class PostgresEventStore_Tenant_Tests : IClassFixture<PostgresFixture>
         await using var dataSource = NpgsqlDataSource.Create(connStr);
         var store = new PostgresEventStore(
             new NpgsqlConnectionFactory(dataSource), CreateRegistry(), CreatePmRegistry(), CreateJsonOptions(), new EventUpcasterPipeline(CreateRegistry(), []));
-        var streamId = NewStreamId();
+        var streamId = NewStreamId(OtherTenant);
         await store.AppendAsync(
             streamId, 0,
             [BuildEnvelope(streamId, 1, new TestPayload(Guid.NewGuid(), 5m), tenant: OtherTenant)],
@@ -123,7 +123,7 @@ public class PostgresEventStore_Tenant_Tests : IClassFixture<PostgresFixture>
         await using var dataSource = NpgsqlDataSource.Create(connStr);
         var store = new PostgresEventStore(
             new NpgsqlConnectionFactory(dataSource), CreateRegistry(), CreatePmRegistry(), CreateJsonOptions(), new EventUpcasterPipeline(CreateRegistry(), []));
-        var streamId = NewStreamId();
+        var streamId = NewStreamId(OtherTenant);
         await store.AppendAsync(
             streamId, 0,
             [BuildEnvelope(streamId, 1, new TestPayload(Guid.NewGuid(), 5m), tenant: OtherTenant)],

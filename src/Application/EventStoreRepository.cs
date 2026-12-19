@@ -2,17 +2,8 @@ using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Application;
 
-// Engine-agnostic repository wrapper. Loads by replaying the stream through
-// the aggregate's ApplyHistoric path; saves by dequeueing uncommitted events,
-// stamping each with metadata from the current command context, and appending
-// atomically through IEventStore.
-//
-// Moved here from Infrastructure/EventStore.InMemory in commit 8, closing the
-// Session 0006 deferred-items #11 / Session 0007 deferred-items #1 placement.
-// Every dependency the class touches (IEventStore, ICommandContextAccessor,
-// EventMetadata, EventEnvelope, AggregateRoot) lives in Domain.Abstractions,
-// so the class's natural home is Application alongside the command handlers
-// that use it.
+// Chapters 8 and 12. Full replay and snapshot-plus-tail share one append path,
+// including receipt checks, tenant selection and acknowledgement of pending work.
 public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAggregate>
     where TAggregate : AggregateRoot, new()
 {
@@ -33,42 +24,61 @@ public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAg
         _currentVersions = currentVersions;
     }
 
-    public async Task<TAggregate?> LoadAsync(Guid id, CancellationToken ct)
+    public Task<TAggregate?> LoadAsync(Guid id, CancellationToken ct)
+        => ReplayAsync(StreamFor(id), restored: null, ct);
+
+    internal StreamId StreamFor(Guid id) => StreamId.ForAggregate<TAggregate>(ResolveTenant(), id);
+
+    internal async Task<TAggregate?> ReplayAsync(StreamId streamId, TAggregate? restored, CancellationToken ct)
     {
-        var streamId = StreamId.ForAggregate<TAggregate>(ResolveTenant(), id);
-        var envelopes = await _store.ReadStreamAsync(streamId, fromVersion: 0, ct);
-        CommittedCommandGuard.Check(envelopes.Select(e => e.Metadata), _accessor.Current);
+        // A snapshot can hide the original receipt. Also inspect the tail, which
+        // can include a concurrent retry committed since the metadata lookup.
+        if (restored is not null)
+            await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
+        var envelopes = await _store.ReadStreamAsync(streamId, restored?.Version ?? 0, ct);
+        var firstToApply = 0;
         if (envelopes.Count == 0)
         {
-            return null;
+            if (restored is null) return null;
+
+            // An empty tail can also mean the cache is ahead of the restored
+            // database. Confirm the boundary in the log before trusting it.
+            // Skip that event but apply any newer ones committed between reads.
+            envelopes = await _store.ReadStreamAsync(streamId, restored.Version - 1, ct);
+            if (envelopes.Count == 0 || envelopes[0].StreamVersion != restored.Version)
+                return null;
+            firstToApply = 1;
         }
 
-        var aggregate = new TAggregate();
-        foreach (var envelope in envelopes)
+        CommittedCommandGuard.Check(envelopes.Select(e => e.Metadata), _accessor.Current);
+        var aggregate = restored ?? new TAggregate();
+        for (var i = firstToApply; i < envelopes.Count; i++)
         {
-            aggregate.ApplyHistoric(envelope.Payload);
+            aggregate.ApplyHistoric(envelopes[i].Payload);
         }
         return aggregate;
     }
 
-    public async Task SaveAsync(TAggregate aggregate, CancellationToken ct)
+    public Task SaveAsync(TAggregate aggregate, CancellationToken ct)
+        => AppendPendingAsync(aggregate, ct);
+
+    internal async Task<(StreamId Stream, int Before, int After)?> AppendPendingAsync(
+        TAggregate aggregate, CancellationToken ct)
     {
-        var events = aggregate.DequeueUncommittedEvents();
-        if (events.Count == 0)
+        var events = aggregate.GetUncommittedEvents();
+        if (events.Length == 0)
         {
-            return;
+            return null;
         }
 
-        var expectedVersion = aggregate.Version - events.Count;
+        var postVersion = aggregate.Version;
+        var expectedVersion = postVersion - events.Length;
         var tenant = ResolveTenant();
         var streamId = StreamId.ForAggregate<TAggregate>(tenant, aggregate.Id);
         var envelopes = BuildEnvelopes(streamId, expectedVersion, events, tenant);
         // Check before append as well: creation handlers do not load, and a
         // concurrent retry may have loaded after the first operation committed.
-        if (!string.IsNullOrWhiteSpace(_accessor.Current?.IdempotencyKey))
-        {
-            await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
-        }
+        await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
         try
         {
             await _store.AppendAsync(streamId, expectedVersion, envelopes, ct);
@@ -78,6 +88,8 @@ public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAg
             await CommittedCommandGuard.CheckAsync(_store, streamId, _accessor.Current, ct);
             throw;
         }
+        aggregate.MarkCommitted(events.Length);
+        return (streamId, expectedVersion, postVersion);
     }
 
     // The tenant is sourced from the accessor, the single source the command bus
@@ -115,7 +127,7 @@ public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAg
             if (previous is null)
             {
                 metadata = context is null
-                    ? BuildFallbackMetadata()
+                    ? BuildFallbackMetadata(tenant)
                     : EventMetadata.ForCommand(context, tenant);
             }
             else
@@ -123,25 +135,14 @@ public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAg
                 var occurredUtc = context?.UtcNow().UtcDateTime ?? DateTime.UtcNow;
                 metadata = previous.ForCausedEvent(occurredUtc);
             }
-            envelopes[i] = new EventEnvelope(
-                StreamId: streamId,
-                StreamVersion: baseVersion + i + 1,
-                EventId: metadata.EventId,
-                EventType: @event.GetType().Name,
-                // Stamp the current schema version so a read resolves the terminal shape directly. A
-                // literal 1 lied once a type gained a lineage: the read then took a current-shape row
-                // for a v1 row and walked it back through the upcaster.
-                EventVersion: _currentVersions.CurrentVersionFor(@event.GetType().Name),
-                Payload: @event,
-                Metadata: metadata,
-                OccurredUtc: metadata.OccurredUtc,
-                GlobalPosition: 0);
+            envelopes[i] = EventEnvelope.ForAppend(
+                streamId, baseVersion + i + 1, @event, metadata, _currentVersions);
             previous = metadata;
         }
         return envelopes;
     }
 
-    private static EventMetadata BuildFallbackMetadata()
+    private static EventMetadata BuildFallbackMetadata(TenantId tenant)
         => new(
             EventId: Guid.NewGuid(),
             CorrelationId: Guid.Empty,
@@ -149,5 +150,5 @@ public sealed class EventStoreRepository<TAggregate> : IEventStoreRepository<TAg
             ActorId: Guid.Empty,
             Source: "Workers",
             OccurredUtc: DateTime.UtcNow,
-            Tenant: WellKnownTenants.Default);
+            Tenant: tenant);
 }

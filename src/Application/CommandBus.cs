@@ -137,7 +137,7 @@ public sealed class CommandBus : ICommandBus
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var scope = _services.CreateScope();
+        await using var scope = _services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var invoker = InvokerCache.GetOrAdd(command.GetType(), BuildInvoker);
         var handler = sp.GetRequiredService(invoker.HandlerType);

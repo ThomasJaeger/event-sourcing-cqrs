@@ -13,11 +13,14 @@ namespace EventSourcingCqrs.Hosts.Api;
 public sealed class ExceptionMappingMiddleware
 {
     private readonly RequestDelegate _next;
+    private readonly ILogger<ExceptionMappingMiddleware> _logger;
 
-    public ExceptionMappingMiddleware(RequestDelegate next)
+    public ExceptionMappingMiddleware(RequestDelegate next, ILogger<ExceptionMappingMiddleware> logger)
     {
         ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(logger);
         _next = next;
+        _logger = logger;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -25,6 +28,15 @@ public sealed class ExceptionMappingMiddleware
         try
         {
             await _next(context);
+        }
+        catch (Exception) when (context.Response.HasStarted)
+        {
+            // Replacing a partial response would mask the original failure.
+            throw;
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (ValidationException ex)
         {
@@ -74,12 +86,16 @@ public sealed class ExceptionMappingMiddleware
             await WriteError(context, StatusCodes.Status422UnprocessableEntity,
                 new { code = "HISTORY_INCOMPLETE", message = ex.Message });
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // The 500 body is deliberately generic: a leaked exception message can
-            // disclose internals. Operators read the logged exception, not the body.
+            _logger.LogError(ex, "Unhandled request failure for trace {TraceId}", context.TraceIdentifier);
             await WriteError(context, StatusCodes.Status500InternalServerError,
-                new { code = "INTERNAL", message = "An error occurred. Please try again." });
+                new
+                {
+                    code = "INTERNAL",
+                    message = "An error occurred. Please try again.",
+                    traceId = context.TraceIdentifier
+                });
         }
     }
 

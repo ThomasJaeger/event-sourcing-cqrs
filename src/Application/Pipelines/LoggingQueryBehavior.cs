@@ -30,6 +30,13 @@ public sealed class LoggingQueryBehavior<TQuery, TResult> : IQueryPipelineBehavi
                 typeof(TQuery).Name, stopwatch.ElapsedMilliseconds);
             return result;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogInformation(
+                "Query {QueryType} cancelled after {ElapsedMs}ms",
+                typeof(TQuery).Name, stopwatch.ElapsedMilliseconds);
+            throw;
+        }
         catch (Exception ex)
         {
             stopwatch.Stop();

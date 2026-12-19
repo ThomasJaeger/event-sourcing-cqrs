@@ -42,6 +42,35 @@ public class ShipmentTests
     }
 
     [Fact]
+    public void Scheduling_seals_the_line_list_before_recording_the_event()
+    {
+        var lines = new[] { Line1 };
+        var shipment = Shipment.Schedule(ShipmentId, OrderId, Destination, lines, At);
+        lines[0] = Line2;
+        var scheduled = shipment.DequeueUncommittedEvents().Single().Should().BeOfType<ShipmentScheduled>().Which;
+        scheduled.Lines.Single().LineId.Should().Be(LineId1);
+        var replay = new Shipment();
+        replay.ApplyHistoric(scheduled);
+        replay.Lines.Should().BeEquivalentTo(shipment.Lines);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("other-order")]
+    [InlineData("missing-id")]
+    public void Each_shipment_line_identifies_one_distinct_line_of_the_same_order(string invalid)
+    {
+        var second = invalid switch
+        {
+            "duplicate" => new ShipmentLine(OrderId, LineId1, Sku2, 1),
+            "other-order" => new ShipmentLine(Guid.NewGuid(), LineId2, Sku2, 1),
+            _ => new ShipmentLine(OrderId, Guid.Empty, Sku2, 1)
+        };
+        Action schedule = () => Shipment.Schedule(ShipmentId, OrderId, Destination, [Line1, second], At);
+        schedule.Should().Throw<DomainException>();
+    }
+
+    [Fact]
     public void Schedule_throws_when_lines_is_empty()
     {
         var action = () => Shipment.Schedule(ShipmentId, OrderId, Destination, [], At);

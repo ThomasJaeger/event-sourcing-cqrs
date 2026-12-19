@@ -95,3 +95,9 @@ separation is not paying for itself in volume. It is paying for itself in the tw
 modes above, both of which are silent in production and neither of which a convention catches.
 
 The triggers below are unchanged.
+
+## Amendment (December 2026)
+
+Both repositories now acknowledge only the events they successfully appended. An aggregate
+also retains its pending batch on failure. The boundary between domain events and internal
+process-manager events remains in the type system. See [ADR 0057](0057-append-integrity-and-recovery.md).

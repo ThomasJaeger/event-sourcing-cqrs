@@ -1,5 +1,4 @@
 using System.Security.Claims;
-using System.Text.Json;
 using EventSourcingCqrs.Application;
 using EventSourcingCqrs.Application.Authentication;
 using EventSourcingCqrs.Domain.Abstractions;
@@ -29,13 +28,19 @@ public static class CommandsEndpoint
     {
         if (string.IsNullOrWhiteSpace(idempotencyKey))
         {
-            return Results.BadRequest(new { code = "MISSING_IDEMPOTENCY_KEY",
-                message = "The Idempotency-Key header is required." });
+            return Results.BadRequest(new
+            {
+                code = "MISSING_IDEMPOTENCY_KEY",
+                message = "The Idempotency-Key header is required."
+            });
         }
         if (string.IsNullOrWhiteSpace(envelope.Type))
         {
-            return Results.BadRequest(new { code = "MISSING_TYPE",
-                message = "The command envelope's type is required." });
+            return Results.BadRequest(new
+            {
+                code = "MISSING_TYPE",
+                message = "The command envelope's type is required."
+            });
         }
 
         Type commandType;
@@ -45,24 +50,22 @@ public static class CommandsEndpoint
         }
         catch (UnknownCommandTypeException)
         {
-            return Results.BadRequest(new { code = "UNKNOWN_TYPE",
-                message = $"'{envelope.Type}' is not a known command type." });
+            return Results.BadRequest(new
+            {
+                code = "UNKNOWN_TYPE",
+                message = $"'{envelope.Type}' is not a known command type."
+            });
         }
 
-        ICommand? command;
-        try
-        {
-            command = (ICommand?)envelope.Payload.Deserialize(
-                commandType, jsonOptions.Value.SerializerOptions);
-        }
-        catch (JsonException ex)
-        {
-            return Results.BadRequest(new { code = "MALFORMED_PAYLOAD", message = ex.Message });
-        }
+        var command = (ICommand?)DispatchPayload.Read(
+            envelope.Payload, commandType, jsonOptions.Value.SerializerOptions);
         if (command is null)
         {
-            return Results.BadRequest(new { code = "MALFORMED_PAYLOAD",
-                message = $"The payload could not be read as '{envelope.Type}'." });
+            return Results.BadRequest(new
+            {
+                code = "MALFORMED_PAYLOAD",
+                message = $"The payload could not be read as '{envelope.Type}'."
+            });
         }
 
         // The route requires authentication, so the principal is established and carries the actor

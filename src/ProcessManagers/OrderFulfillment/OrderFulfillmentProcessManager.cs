@@ -30,7 +30,8 @@ public sealed class OrderFulfillmentProcessManager : ProcessManager
     private Guid _shipmentId;
     private string? _cancellationReason;
 
-    public OrderFulfillmentProcessManager(StreamId streamId) : base(streamId) { }
+    public OrderFulfillmentProcessManager(StreamId streamId) : base(streamId)
+        => Reservations = _reservations.AsReadOnly();
 
     public OrderFulfillmentState State => _state;
     public Guid OrderId => _orderId;
@@ -38,7 +39,7 @@ public sealed class OrderFulfillmentProcessManager : ProcessManager
     public Guid PaymentId => _paymentId;
     public Guid ShipmentId => _shipmentId;
     public string? CancellationReason => _cancellationReason;
-    public IReadOnlyDictionary<Guid, ReservationLineState> Reservations => _reservations;
+    public IReadOnlyDictionary<Guid, ReservationLineState> Reservations { get; }
 
     // Transition methods. Each records one PM event and lets Apply mutate state.
     // Guards land with the handler in commit 21.

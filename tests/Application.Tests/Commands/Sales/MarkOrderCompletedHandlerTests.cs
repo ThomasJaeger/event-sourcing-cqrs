@@ -25,6 +25,33 @@ public sealed class MarkOrderCompletedHandlerTests
     }
 
     [Fact]
+    public async Task Delivery_can_finish_after_an_operator_already_completed_the_order()
+    {
+        var fixture = new OrderTestFixture();
+        await fixture.SeedPlacedAsync();
+        var handler = new MarkOrderCompletedHandler(fixture.Repository, fixture.Accessor);
+        var command = new MarkOrderCompleted(OrderTestFixture.OrderId);
+        fixture.Accessor.Current = new StubCommandContext
+        {
+            AuthorizationMode = DispatchAuthorizationMode.AuthenticatedUser,
+            Roles = [Role.Admin],
+        };
+        await handler.HandleAsync(command, default);
+        var version = (await fixture.LoadAsync())!.Version;
+
+        Func<Task> repeat = () => handler.HandleAsync(command, default);
+        await repeat.Should().ThrowAsync<DomainException>();
+        fixture.Accessor.Current = new StubCommandContext
+        {
+            AuthorizationMode = DispatchAuthorizationMode.SystemActor,
+            Roles = [Role.System],
+        };
+        await repeat();
+
+        (await fixture.LoadAsync())!.Version.Should().Be(version);
+    }
+
+    [Fact]
     public async Task HandleAsync_throws_AggregateNotFoundException_when_the_order_does_not_exist()
     {
         var fixture = new OrderTestFixture();

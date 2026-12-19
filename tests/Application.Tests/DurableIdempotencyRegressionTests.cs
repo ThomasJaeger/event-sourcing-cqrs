@@ -9,11 +9,21 @@ namespace EventSourcingCqrs.Application.Tests;
 
 public sealed class DurableIdempotencyRegressionTests
 {
-    [Fact]
-    public async Task Oversized_utf8_key_is_rejected_before_any_effect()
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("nul")]
+    [InlineData("unpaired-surrogate")]
+    public async Task Unstorable_key_is_rejected_before_any_effect(string reason)
     {
         var f = new InventoryTestFixture();
-        f.Accessor.Current = new StubCommandContext { IdempotencyKey = new string('é', 101) };
+        var key = reason switch
+        {
+            "oversized" => new string('é', 101),
+            "nul" => "key\0tail",
+            "unpaired-surrogate" => "key\uD800",
+            _ => throw new ArgumentOutOfRangeException(nameof(reason)),
+        };
+        f.Accessor.Current = new StubCommandContext { IdempotencyKey = key };
         var behavior = new IdempotencyBehavior<AdjustInventory>(new MissingReceiptCache(), f.Accessor,
             new StubTenantAccessor { Current = WellKnownTenants.Default });
         var executed = false;

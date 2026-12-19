@@ -12,7 +12,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
     private Address? _shippingAddress;
 
     public Guid CustomerId => _customerId;
-    public IReadOnlyList<OrderLine> Lines => _lines;
+    public IReadOnlyList<OrderLine> Lines { get; }
     public OrderStatus Status => _status;
     public Money Total => _lines.Aggregate(Money.Zero(Currency.USD), (sum, l) => sum + l.Subtotal);
     // Late-set: null until SetShippingAddress runs, which Place requires before
@@ -20,10 +20,12 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
     public Address? ShippingAddress => _shippingAddress;
 
     // Public for event-sourced rehydration. Use Order.Draft(...) to create a new order from a command.
-    public Order() { }
+    public Order() => Lines = _lines.AsReadOnly();
 
     public static Order Draft(Guid orderId, Guid customerId, DateTime utcNow, string channel)
     {
+        CommandInput.RequireId(orderId, "Order id");
+        CommandInput.RequireId(customerId, "Customer id");
         CommandInput.RequireText(channel, "Order channel");
         var order = new Order();
         order.Raise(new OrderDrafted(orderId, customerId, utcNow, channel));
@@ -32,10 +34,12 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void AddLine(Guid lineId, string sku, int quantity, Money unitPrice, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != OrderStatus.Draft)
         {
             throw new DomainException($"Cannot add line to order {Id}: order is {_status}.");
         }
+        CommandInput.RequireId(lineId, "Order line id");
         CommandInput.RequireText(sku, "SKU");
         if (quantity <= 0)
         {
@@ -61,6 +65,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void RemoveLine(Guid lineId, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != OrderStatus.Draft)
         {
             throw new DomainException($"Cannot remove line from order {Id}: order is {_status}.");
@@ -74,6 +79,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void SetShippingAddress(Address address, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != OrderStatus.Draft)
         {
             throw new DomainException($"Cannot set shipping address on order {Id}: order is {_status}.");
@@ -84,6 +90,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void Place(DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != OrderStatus.Draft)
         {
             throw new DomainException($"Cannot place order {Id}: order is {_status}.");
@@ -101,6 +108,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void Cancel(string reason, Guid issuedByUserId, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status == OrderStatus.Cancelled)
         {
             throw new DomainException($"Cannot cancel order {Id}: already cancelled.");
@@ -119,6 +127,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
 
     public void Ship(string carrier, string trackingNumber, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != OrderStatus.Placed)
         {
             throw new DomainException($"Cannot ship order {Id}: order is {_status}.");
@@ -133,6 +142,7 @@ public sealed class Order : AggregateRoot, ISnapshotSource<OrderSnapshot>
     // ShipOrder; both supported lifecycle paths converge at Completed.
     public void Complete(DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status is not (OrderStatus.Placed or OrderStatus.Shipped))
         {
             throw new DomainException($"Cannot complete order {Id}: order is {_status}.");

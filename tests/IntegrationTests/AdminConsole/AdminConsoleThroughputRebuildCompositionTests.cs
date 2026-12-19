@@ -10,6 +10,7 @@ using EventSourcingCqrs.Infrastructure.ReadModels.Postgres;
 using EventSourcingCqrs.Infrastructure.SignalR;
 using EventSourcingCqrs.Projections.Infrastructure;
 using EventSourcingCqrs.Projections.OrderThroughput;
+using EventSourcingCqrs.TestInfrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -54,9 +55,10 @@ public class AdminConsoleThroughputRebuildCompositionTests : IClassFixture<Admin
         // A's replayable history spans Sales and Fulfillment and the replay must deserialize both. Tenant
         // B: a placed order only. Appended through the host's own event store.
         var customer = Guid.NewGuid();
-        await AppendPlacedOrderAsync(eventStore, TenantA, Guid.NewGuid(), customer);
-        await AppendInventoryCreatedAsync(eventStore, TenantA, Guid.NewGuid());
-        await AppendPlacedOrderAsync(eventStore, TenantB, Guid.NewGuid(), customer);
+        var seed = new HostEventSeed(sp, BaseTime, "test");
+        await AppendPlacedOrderAsync(seed, TenantA, Guid.NewGuid(), customer);
+        await AppendInventoryCreatedAsync(seed, TenantA, Guid.NewGuid());
+        await AppendPlacedOrderAsync(seed, TenantB, Guid.NewGuid(), customer);
 
         // Drive the throughput projection over the seed so both tenants' buckets exist and the shared
         // "order-throughput" checkpoint advances. The InventoryCreated has no handler, so it is skipped.
@@ -93,49 +95,22 @@ public class AdminConsoleThroughputRebuildCompositionTests : IClassFixture<Admin
     }
 
     private static Task AppendPlacedOrderAsync(
-        IEventStore eventStore, TenantId tenant, Guid orderId, Guid customer)
+        HostEventSeed seed, TenantId tenant, Guid orderId, Guid customer)
     {
         var stream = StreamId.ForAggregate<Order>(tenant, orderId);
-        return eventStore.AppendAsync(stream, 0,
+        return seed.AppendAsync(stream,
         [
-            Env(stream, 1, new OrderDrafted(orderId, customer, BaseTime, "web"), tenant),
-            Env(stream, 2, new OrderLineAdded(
-                orderId, Guid.NewGuid(), "SKU-1", 1, new Money(20m, Currency.USD), BaseTime), tenant),
-            Env(stream, 3, new OrderPlaced(
-                orderId, customer, new Money(20m, Currency.USD), BaseTime.AddHours(1)), tenant),
-        ], CancellationToken.None);
+            new OrderDrafted(orderId, customer, BaseTime, "web"),
+            new OrderLineAdded(orderId, Guid.NewGuid(), "SKU-1", 1, new Money(20m, Currency.USD), BaseTime),
+            new OrderPlaced(orderId, customer, new Money(20m, Currency.USD), BaseTime.AddHours(1)),
+        ], tenant);
     }
 
-    private static Task AppendInventoryCreatedAsync(
-        IEventStore eventStore, TenantId tenant, Guid inventoryId)
+    private static Task AppendInventoryCreatedAsync(HostEventSeed seed, TenantId tenant, Guid inventoryId)
     {
         var stream = StreamId.ForAggregate<Inventory>(tenant, inventoryId);
-        return eventStore.AppendAsync(stream, 0,
-            [Env(stream, 1, new InventoryCreated(inventoryId, "SKU-INV-" + inventoryId.ToString("N"), BaseTime), tenant)],
-            CancellationToken.None);
-    }
-
-    private static EventEnvelope Env(StreamId streamId, int version, IDomainEvent payload, TenantId tenant)
-    {
-        var eventId = Guid.NewGuid();
-        var metadata = new EventMetadata(
-            EventId: eventId,
-            CorrelationId: Guid.NewGuid(),
-            CausationId: Guid.NewGuid(),
-            ActorId: Guid.Empty,
-            Source: "test",
-            OccurredUtc: BaseTime,
-            Tenant: tenant);
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: version,
-            EventId: eventId,
-            EventType: payload.GetType().Name,
-            EventVersion: 1,
-            Payload: payload,
-            Metadata: metadata,
-            OccurredUtc: BaseTime,
-            GlobalPosition: 0);
+        return seed.AppendAsync(stream,
+            [new InventoryCreated(inventoryId, "SKU-INV-" + inventoryId.ToString("N"), BaseTime)], tenant);
     }
 
     private static OutboxMessage ToOutboxMessage(EventEnvelope envelope)

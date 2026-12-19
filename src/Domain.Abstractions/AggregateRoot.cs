@@ -8,6 +8,14 @@ public abstract class AggregateRoot
 
     public int Version { get; private set; }
 
+    // The parameterless constructor is for replay. Default enum values can
+    // otherwise make a pristine instance appear drafted, scheduled or authorized.
+    protected void EnsureInitialized()
+    {
+        if (Version == 0)
+            throw new DomainException($"{GetType().Name} must be created before it can be changed.");
+    }
+
     protected void Raise(IDomainEvent @event)
     {
         Apply(@event);
@@ -39,9 +47,16 @@ public abstract class AggregateRoot
 
     protected abstract void Apply(IDomainEvent @event);
 
+    // Chapter 8. Leave pending work intact on a failed append. Acknowledge only
+    // the events in that append, even if the caller raised another event meanwhile.
+    internal IDomainEvent[] GetUncommittedEvents() => _uncommitted.ToArray();
+
+    internal void MarkCommitted(int count) => _uncommitted.RemoveRange(0, count);
+
+    // Kept for the Given-When-Then harness and callers that own their event buffer.
     public IReadOnlyList<IDomainEvent> DequeueUncommittedEvents()
     {
-        var events = _uncommitted.ToArray();
+        var events = GetUncommittedEvents();
         _uncommitted.Clear();
         return events;
     }

@@ -1,3 +1,4 @@
+using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Infrastructure.EventStore.SqlServer;
 using FluentAssertions;
 using Microsoft.Data.SqlClient;
@@ -27,6 +28,36 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
     }
 
     [Fact]
+    public async Task Upgrading_a_populated_receipt_cache_preserves_the_original_keys_and_only_matches_exact_bytes()
+    {
+        var connectionString = await _fixture.CreateDatabaseAsync();
+        var options = new SqlServerMigrationRunnerOptions { ConnectionString = connectionString };
+        var baseline = new SqlServerMigrationRunner(typeof(SqlServerMigrationRunnerTests).Assembly, "Tests.Upgrade.SqlServer.");
+        await baseline.RunPendingAsync(options, default);
+        (await ReadTrackingTableAsync(connectionString)).Should().HaveCount(6);
+
+        var tenant = WellKnownTenants.Default;
+        await using (var connection = new SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var seed = new SqlCommand("""
+                INSERT INTO event_store.command_idempotency (tenant_id, idempotency_key, command_type)
+                VALUES (@tenant, 'Order-123', 'PlaceOrder'), (@tenant, N'支払い-🚀', 'PlaceOrder')
+                """, connection);
+            seed.Parameters.AddWithValue("@tenant", tenant.Value);
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await NewRunner().RunPendingAsync(options, default);
+        var store = new SqlServerIdempotencyStore(new SqlServerConnectionFactory(connectionString));
+        (await store.ExistsAsync(tenant, "Order-123", default)).Should().BeTrue();
+        (await store.ExistsAsync(tenant, "支払い-🚀", default)).Should().BeTrue();
+        (await store.TryRecordAsync(tenant, "Order-123", "PlaceOrder", default)).Should().BeFalse();
+        (await store.TryRecordAsync(tenant, "order-123", "PlaceOrder", default)).Should().BeTrue();
+        (await store.TryRecordAsync(tenant, "Order-123 ", "PlaceOrder", default)).Should().BeTrue();
+    }
+
+    [Fact]
     // Pins the migration set by version and name, the SQL Server twin of
     // PostgresMigrationRunnerTests. Adding a migration to migrations/sqlserver/ is meant to break
     // this fact: the set is a fact about the schema, not an implementation detail, and a new file
@@ -48,14 +79,15 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
         log.Should().Contain("Applying 0004 add_delayed_commands.");
         log.Should().Contain("Applying 0005 add_outbox_event_version.");
         log.Should().Contain("Applying 0006 add_snapshots.");
-        log.Should().Contain("Applied 6 migration(s).");
+        log.Should().Contain("Applying 0007 exact_idempotency_keys.");
+        log.Should().Contain("Applied 7 migration(s).");
 
         var rows = await ReadTrackingTableAsync(connStr);
-        rows.Should().HaveCount(6);
-        rows.Select(r => r.Version).Should().Equal(1, 2, 3, 4, 5, 6);
+        rows.Should().HaveCount(7);
+        rows.Select(r => r.Version).Should().Equal(1, 2, 3, 4, 5, 6, 7);
         rows.Select(r => r.Name).Should().Equal(
             "initial_event_store", "add_outbox", "add_command_idempotency", "add_delayed_commands",
-            "add_outbox_event_version", "add_snapshots");
+            "add_outbox_event_version", "add_snapshots", "exact_idempotency_keys");
         rows.Should().OnlyContain(r => System.Text.RegularExpressions.Regex.IsMatch(
             r.Checksum, "^[0-9a-f]{64}$"));
     }
@@ -71,7 +103,7 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
             CancellationToken.None);
 
         log.Should().Contain("No pending migrations.");
-        (await ReadTrackingTableAsync(connStr)).Should().HaveCount(6);
+        (await ReadTrackingTableAsync(connStr)).Should().HaveCount(7);
     }
 
     [Fact]
@@ -97,17 +129,18 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
             },
             CancellationToken.None);
 
-        log.Should().Contain("Dry run: 6 migration(s) pending.");
+        log.Should().Contain("Dry run: 7 migration(s) pending.");
         log.Should().Contain(m => m.EndsWith("0001 initial_event_store"));
         log.Should().Contain(m => m.EndsWith("0002 add_outbox"));
         log.Should().Contain(m => m.EndsWith("0003 add_command_idempotency"));
         log.Should().Contain(m => m.EndsWith("0004 add_delayed_commands"));
         log.Should().Contain(m => m.EndsWith("0005 add_outbox_event_version"));
         log.Should().Contain(m => m.EndsWith("0006 add_snapshots"));
+        log.Should().Contain(m => m.EndsWith("0007 exact_idempotency_keys"));
 
         // Nothing was written. The PostgreSQL twin probes for the first migration's events
         // table and for the tracking table with to_regclass; sys.tables covers both of those
-        // and every other object the six migrations would have created, so an empty result is
+        // and every other object the seven migrations would have created, so an empty result is
         // the same standard read through SQL Server's own catalog.
         var eventStoreTables = await QueryNamesAsync(connStr,
             "SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('event_store')");

@@ -35,6 +35,24 @@ public class OutboxNotificationTests : IClassFixture<PostgresFixture>
     }
 
     [Fact]
+    public async Task A_rejected_listen_returns_the_connection_to_the_pool()
+    {
+        var settings = new NpgsqlConnectionStringBuilder(await _fixture.CreateMigratedDatabaseAsync())
+        {
+            MaxPoolSize = 1,
+            Timeout = 2
+        };
+        await using var dataSource = NpgsqlDataSource.Create(settings.ConnectionString);
+        // LISTEN "" fails after the connection has been leased.
+        using var processor = BuildProcessor(dataSource, new RecordingDispatcher(), channel: "");
+        Func<Task> start = () => processor.StartAsync(default);
+        await start.Should().ThrowAsync<PostgresException>();
+
+        await using var connection = await dataSource.OpenConnectionAsync();
+        connection.State.Should().Be(System.Data.ConnectionState.Open);
+    }
+
+    [Fact]
     public async Task Notification_wakes_processor_well_within_idle_poll_interval()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();
@@ -106,12 +124,13 @@ public class OutboxNotificationTests : IClassFixture<PostgresFixture>
     }
 
     private static OutboxProcessor BuildProcessor(
-        NpgsqlDataSource dataSource, RecordingDispatcher dispatcher)
+        NpgsqlDataSource dataSource, RecordingDispatcher dispatcher, string channel = "outbox_pending")
     {
         var options = Options.Create(new OutboxProcessorOptions
         {
             // 30s so any sub-second wake must be the notification, not the timer.
             IdlePollInterval = TimeSpan.FromSeconds(30),
+            NotificationChannelName = channel,
         });
         return new OutboxProcessor(
             new NpgsqlConnectionFactory(dataSource),

@@ -7,6 +7,12 @@ public interface IEventStore
     async Task<bool> HasCommittedCommandAsync(StreamId streamId, string key, CancellationToken ct)
         => (await ReadStreamAsync(streamId, 0, ct)).Any(e => e.Metadata.IdempotencyKey == key);
 
+    // Both append paths take a single stream and contiguous versions starting at
+    // expectedVersion + 1. Metadata must match the stream tenant and envelope id.
+    // Require a nonempty id, a payload and a schema version in 1..32767.
+    // A malformed request throws ArgumentException. A valid nonempty batch
+    // whose expectedVersion differs from the stream head (zero for an empty
+    // stream) throws ConcurrencyException. Neither failure writes a prefix.
     Task AppendAsync(
         StreamId streamId,
         int expectedVersion,

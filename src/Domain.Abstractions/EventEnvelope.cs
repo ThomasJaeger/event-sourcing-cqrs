@@ -14,4 +14,20 @@ public sealed record EventEnvelope(
     IDomainEvent Payload,
     EventMetadata Metadata,
     DateTime OccurredUtc,
-    long GlobalPosition);
+    long GlobalPosition)
+{
+    // Current writes derive identity and time from metadata and the on-disk
+    // schema from the registry. Readers still supply the original stored fields.
+    public static EventEnvelope ForAppend(
+        StreamId streamId, int streamVersion, IDomainEvent payload, EventMetadata metadata,
+        ICurrentEventSchemaVersions schemas)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(schemas);
+        var name = schemas.StorageNameFor(payload.GetType());
+        return new EventEnvelope(streamId, streamVersion, metadata.EventId, name,
+            schemas.CurrentVersionFor(name), payload, metadata, metadata.OccurredUtc, GlobalPosition: 0);
+    }
+}

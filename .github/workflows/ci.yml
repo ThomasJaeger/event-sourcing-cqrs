@@ -14,6 +14,8 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    env:
+      ESRCQ_LOCALSTACK_IMAGE: esrcq-localstack:4.14.0
     steps:
       - uses: actions/checkout@v6
 
@@ -31,6 +33,9 @@ jobs:
 
       - name: Build
         run: dotnet build EventSourcingCqrs.slnx --no-restore
+
+      - name: Prepare DynamoDB Streams for the container tests
+        run: docker build -t "$ESRCQ_LOCALSTACK_IMAGE" docker/localstack
 
       - name: Test
         # Disable the Testcontainers resource reaper (Ryuk) in CI. Its type

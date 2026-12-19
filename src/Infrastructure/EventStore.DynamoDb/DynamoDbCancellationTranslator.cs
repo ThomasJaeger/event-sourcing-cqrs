@@ -10,7 +10,7 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 // adapter can produce one of these, because the only thing that returns them is internal.
 public enum CancellationVerdict
 {
-    // Another writer took the position between the counter read and the write. Re-read and retry.
+    // A transaction is in progress or another writer took the position. Re-read and retry.
     Contention,
 
     // The stream version is taken. Terminal: retrying re-reads the counter and fails the same way.
@@ -31,43 +31,42 @@ public enum CancellationVerdict
 // against this method, which is a pure function and needs no engine at all.
 internal static class DynamoDbCancellationTranslator
 {
-    // Reasons come back one per transaction item, positionally, against the layout DynamoDbSchema
-    // documents. The engine reports every failed condition, so several indices can fail at once and
-    // the order of these checks is the precedence.
+    // DynamoDB reports one reason per item. Only ConditionalCheckFailed
+    // identifies a taken key. A TransactionConflict can occur at any index.
+    // Preserve the original exception on incomplete responses, throttling,
+    // validation errors, or an unknown code, even alongside a failed condition.
     public static CancellationVerdict Translate(
-        IReadOnlyList<CancellationReason> reasons, int eventCount)
+        IReadOnlyList<CancellationReason>? reasons, int eventCount)
     {
-        ArgumentNullException.ThrowIfNull(reasons);
-
-        var failed = Enumerable.Range(0, reasons.Count)
-            .Where(i => reasons[i].Code is not null and not "None")
-            .ToList();
-
-        // A reused event id must never surface as the concurrency contract: a handler catching
-        // ConcurrencyException would retry a bug forever. Checked first, so an id collision wins
-        // over anything else that failed alongside it.
-        if (failed.Any(i => DynamoDbSchema.IsEventIdRowIndex(i, eventCount)))
-        {
+        if (eventCount < 1 || reasons?.Count != 1 + DynamoDbSchema.ItemsPerEvent * eventCount)
             return CancellationVerdict.Propagate;
-        }
 
-        // A taken version is terminal even if the counter lost its race in the same transaction:
-        // the retry would draw a new position and collide on the same version again.
-        if (failed.Any(i => DynamoDbSchema.IsEventRowIndex(i, eventCount)))
+        var contention = false;
+        var versionConflict = false;
+        for (var i = 0; i < reasons.Count; i++)
         {
-            return CancellationVerdict.VersionConflict;
+            switch (reasons[i]?.Code)
+            {
+                case "None":
+                    break;
+                case "TransactionConflict":
+                    contention = true;
+                    break;
+                case "ConditionalCheckFailed":
+                    if (DynamoDbSchema.IsEventIdRowIndex(i, eventCount))
+                        return CancellationVerdict.Propagate;
+                    if (DynamoDbSchema.IsEventRowIndex(i, eventCount))
+                        versionConflict = true;
+                    else if (i == DynamoDbSchema.CounterIndex || DynamoDbSchema.IsLogRowIndex(i, eventCount))
+                        contention = true;
+                    break;
+                default:
+                    return CancellationVerdict.Propagate;
+            }
         }
 
-        // The counter and the log row fail together, because the log row keys on the position the
-        // counter handed out. Either one alone is the same story: someone else took the position.
-        if (failed.Any(i =>
-            i == DynamoDbSchema.CounterIndex || DynamoDbSchema.IsLogRowIndex(i, eventCount)))
-        {
-            return CancellationVerdict.Contention;
-        }
-
-        // A cancellation this translator does not recognize. Propagating beats guessing: a silent
-        // retry on an unknown failure is how an append spins forever on something structural.
-        return CancellationVerdict.Propagate;
+        // A taken version is terminal even when the counter lost its race too.
+        if (versionConflict) return CancellationVerdict.VersionConflict;
+        return contention ? CancellationVerdict.Contention : CancellationVerdict.Propagate;
     }
 }

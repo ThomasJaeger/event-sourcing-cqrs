@@ -70,8 +70,8 @@ public sealed class PostgresEventStore : IEventStore
         IReadOnlyList<EventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
@@ -81,11 +81,11 @@ public sealed class PostgresEventStore : IEventStore
 
         try
         {
-            await SerializePositionAssignmentAsync(connection, transaction, ct);
+            await LockAndCheckVersionAsync(connection, transaction, streamId, expectedVersion, ct);
 
-            foreach (var envelope in events)
+            foreach (var envelope in batch)
             {
-                var eventTypeName = _registry.NameFor(envelope.Payload.GetType());
+                var eventTypeName = _registry.NameForAppend(envelope, _pipeline);
                 var payloadJson = JsonSerializer.Serialize(
                     envelope.Payload, envelope.Payload.GetType(), _jsonOptions);
                 var metadataJson = JsonSerializer.Serialize(envelope.Metadata, _jsonOptions);
@@ -216,8 +216,8 @@ public sealed class PostgresEventStore : IEventStore
         IReadOnlyList<ProcessManagerEventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
@@ -227,9 +227,9 @@ public sealed class PostgresEventStore : IEventStore
 
         try
         {
-            await SerializePositionAssignmentAsync(connection, transaction, ct);
+            await LockAndCheckVersionAsync(connection, transaction, streamId, expectedVersion, ct);
 
-            foreach (var envelope in events)
+            foreach (var envelope in batch)
             {
                 var eventTypeName = _pmRegistry.NameFor(envelope.Payload.GetType());
                 var payloadJson = JsonSerializer.Serialize(
@@ -469,17 +469,28 @@ public sealed class PostgresEventStore : IEventStore
         }
     }
 
-    // Event rows become visible in global_position order (AppendAdvisoryLockKey).
-    private static async Task SerializePositionAssignmentAsync(
+    // Separate statements in one round trip. The head read needs a fresh READ COMMITTED
+    // snapshot after the lock wait, including any writer that just released the lock.
+    private static async Task LockAndCheckVersionAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
+        StreamId streamId,
+        int expectedVersion,
         CancellationToken ct)
     {
         await using var takeLock = connection.CreateCommand();
         takeLock.Transaction = transaction;
-        takeLock.CommandText = "SELECT pg_advisory_xact_lock(@key)";
+        takeLock.CommandText = """
+            SELECT pg_advisory_xact_lock(@key);
+            SELECT COALESCE(MAX(stream_version), 0) FROM event_store.events WHERE stream_id = @stream_id
+            """;
         AddBigInt(takeLock, "key", AppendAdvisoryLockKey);
-        await takeLock.ExecuteNonQueryAsync(ct);
+        AddText(takeLock, "stream_id", streamId.Value);
+        await using var reader = await takeLock.ExecuteReaderAsync(ct);
+        if (!await reader.NextResultAsync(ct) || !await reader.ReadAsync(ct))
+            throw new InvalidOperationException("The append lock query did not return a stream version.");
+        if (reader.GetInt32(0) != expectedVersion)
+            throw new ConcurrencyException(streamId, expectedVersion);
     }
 
     private static void AddUuid(NpgsqlCommand cmd, string name, Guid value)

@@ -1,3 +1,4 @@
+using System.Text;
 using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Domain.SharedKernel;
@@ -8,6 +9,14 @@ internal static class CommandInput
 {
     // The shared monetary contract fits the shipped NUMERIC(18,4) read models.
     private const decimal MaximumAmount = 99_999_999_999_999.9999m;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+
+    public static void RequireId(Guid id, string field)
+    {
+        if (id == Guid.Empty)
+            throw new DomainException($"{field} must not be empty.");
+    }
 
     public static void RequireText(string? value, string field)
     {
@@ -22,6 +31,14 @@ internal static class CommandInput
         // TEXT or JSONB. Reject it even when the event-store provider accepts it.
         if (value.Contains('\0'))
             throw new DomainException($"{field} must not contain a NUL character.");
+        try
+        {
+            StrictUtf8.GetByteCount(value);
+        }
+        catch (EncoderFallbackException)
+        {
+            throw new DomainException($"{field} must be valid Unicode.");
+        }
     }
 
     public static void RequireAmount(Money? value, string field)
@@ -30,6 +47,8 @@ internal static class CommandInput
             throw new DomainException($"{field} and its currency are required.");
         if (value.Amount < -MaximumAmount || value.Amount > MaximumAmount)
             throw new DomainException($"{field} exceeds the supported monetary range.");
+        if (decimal.Round(value.Amount, 4) != value.Amount)
+            throw new DomainException($"{field} cannot have more than four fractional digits.");
     }
 
     public static void RequireAddress(Address? value)

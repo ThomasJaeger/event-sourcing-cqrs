@@ -21,6 +21,55 @@ public sealed class ReturnProcessManagerHandlerTests
     private static readonly Address Destination = new("1 Main St", "Smalltown", "12345", "US");
 
     [Fact]
+    public async Task Restocking_two_lines_of_one_sku_never_races_the_same_inventory_stream()
+    {
+        var h = new ReturnProcessManagerTestHarness();
+        var orderId = Guid.NewGuid();
+        var shipmentId = Guid.NewGuid();
+        h.MapSku("SKU", Guid.NewGuid());
+        h.MapPayment(orderId, Guid.NewGuid());
+        await h.SeedShipment(Shipment.Schedule(shipmentId, orderId, Destination,
+            [new ShipmentLine(orderId, Guid.NewGuid(), "SKU", 2),
+             new ShipmentLine(orderId, Guid.NewGuid(), "SKU", 3)], Now));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Bus.OnDispatch = command => command is AdjustInventory ? release.Task : Task.CompletedTask;
+
+        var pending = h.Receive(new ShipmentReturned(shipmentId, "Return", Now));
+        var inFlight = h.Dispatched.Count(d => d.Command is AdjustInventory);
+        release.SetResult();
+        await pending;
+
+        inFlight.Should().Be(1);
+        h.Dispatched.Select(d => d.Command).OfType<AdjustInventory>()
+            .Select(c => c.QuantityDelta).Should().Equal(2, 3);
+        (await h.LoadPm(orderId))!.State.Should().Be(ReturnState.Completed);
+    }
+
+    [Fact]
+    public async Task A_concurrent_restock_retries_instead_of_leaving_a_return_stuck()
+    {
+        var h = new ReturnProcessManagerTestHarness();
+        var inventoryId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var shipmentId = Guid.NewGuid();
+        h.MapSku("SKU", inventoryId);
+        h.MapPayment(orderId, Guid.NewGuid());
+        await h.SeedShipment(Shipment.Schedule(shipmentId, orderId, Destination,
+            [new ShipmentLine(orderId, Guid.NewGuid(), "SKU", 2)], Now));
+        h.Bus.OutcomeFor = _ => CommandOutcome.Failed(new ConcurrencyException(
+            StreamId.ForAggregate<Inventory>(WellKnownTenants.Default, inventoryId), 1));
+        Func<Task> deliver = () => h.Receive(new ShipmentReturned(shipmentId, "Return", Now));
+
+        await deliver.Should().ThrowAsync<ConcurrencyException>();
+        (await h.LoadPm(orderId))!.State.Should().Be(ReturnState.RestockingInventory);
+        h.Bus.OutcomeFor = _ => CommandOutcome.Success();
+        await deliver();
+        (await h.LoadPm(orderId))!.State.Should().Be(ReturnState.Completed);
+        h.Dispatched.Where(d => d.Command is AdjustInventory)
+            .Select(d => d.IdempotencyKey).Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task Happy_path_restocks_every_line_voids_and_completes()
     {
         var harness = new ReturnProcessManagerTestHarness();

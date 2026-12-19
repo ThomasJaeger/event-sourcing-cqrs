@@ -83,6 +83,37 @@ public class InMemoryEventStoreTests
         read[0].StreamVersion.Should().Be(3);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reader_can_pause_while_a_writer_appends(bool scoped)
+    {
+        var store = new InMemoryEventStore();
+        await store.AppendAsync(Stream, 0, BuildEnvelopes(Stream, 2, 0), default);
+        var feed = scoped
+            ? store.ReadAllForTenantAsync(WellKnownTenants.Default, 0, long.MaxValue, default)
+            : store.ReadAllAsync(0, default);
+        await using var reader = feed.GetAsyncEnumerator();
+        (await reader.MoveNextAsync()).Should().BeTrue();
+        reader.Current.GlobalPosition.Should().Be(1);
+
+        await store.AppendAsync(Stream, 2, BuildEnvelopes(Stream, 1, 2), default);
+        (await reader.MoveNextAsync()).Should().BeTrue();
+        reader.Current.GlobalPosition.Should().Be(2);
+        (await reader.MoveNextAsync()).Should().BeFalse();
+        (await store.ReadAllAsync(2, default).SingleAsync()).GlobalPosition.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task An_already_cancelled_append_never_commits()
+    {
+        var store = new InMemoryEventStore();
+        var cancelled = new CancellationToken(canceled: true);
+        Func<Task> append = () => store.AppendAsync(Stream, 0, BuildEnvelopes(Stream, 1, 0), cancelled);
+        await append.Should().ThrowAsync<OperationCanceledException>();
+        (await store.ReadStreamAsync(Stream)).Should().BeEmpty();
+    }
+
     private static IReadOnlyList<EventEnvelope> BuildEnvelopes(StreamId streamId, int count, int baseVersion)
     {
         var envelopes = new EventEnvelope[count];

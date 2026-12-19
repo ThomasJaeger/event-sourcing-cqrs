@@ -2,12 +2,9 @@
 
 The cross-cutting decisions: what they are, how they compose, and which ADR owns each one.
 
-**This document routes. It does not restate.** Fifty-three ADRs in `docs/adr/` carry the
-decisions and the reasoning behind them. A summary that repeated them would become a second
-copy that drifts, and a drifted second copy is worse than no copy, because a reader cannot tell
-which one is current. So nothing here can go stale on its own: every sentence is either a
-routing pointer or a statement about how two decisions compose, and either way it changes only
-when an ADR does.
+The [decision records](adr/) carry the reasoning. This guide connects them to each other
+and to the code. The [production readiness guide](production-readiness.md) covers rollout,
+recovery and the choices an adopting team still owns.
 
 ## Layering
 
@@ -55,10 +52,12 @@ boundary and what does not.
 it as shipped peers, and a fifth, `InMemoryEventStore`, serves tests and the migration demo
 without being a configurable provider.
 
-**What the port guarantees.** Append is atomic per stream with optimistic concurrency on the
-expected version. Global position is monotonic in commit order, and gaps come only from
-rolled-back appends and are permanent rather than transient (ADR 0044, Commit-Ordered Global
-Position). Every adapter must produce that ordering, whatever its engine offers natively.
+**What the port guarantees.** Append is atomic per stream. Each nonempty batch must start
+at the next version of the target stream and continue without gaps. The port checks the
+envelopes and each engine checks the expected version against durable history
+([ADR 0057](adr/0057-append-integrity-and-recovery.md)). Global positions increase in commit
+order (ADR 0044). A feed can skip positions, for example when it excludes process-manager
+events or a database has consumed a sequence number on rollback.
 
 **What enforces it.** `tests/EventStore.ContractTests` is one suite that all four adapters
 pass. It is the definition of done for an adapter, not a per-adapter convention.
@@ -76,21 +75,20 @@ Port Posture).
 
 ## The write path
 
-A command enters through `ICommandBus`, which opens a scope per dispatch so scoped services
-resolve per command rather than per host lifetime (ADR 0024, Scope-per-dispatch on command and
-query buses).
+A command enters through `ICommandBus`. Each dispatch owns a scope and awaits its disposal,
+including asynchronous cleanup of scoped services (ADR 0024).
 
-Four pipeline behaviors run, in the order `AddApplication` registers them, all under
-`src/Application/Pipelines/`: logging, authorization, idempotency, validation. Authorization
-sits inside logging and before idempotency, so an unauthorized attempt is logged and consumes
-no idempotency storage (ADR 0028, Permission-Based Authorization Model). Idempotency keys are
-opt-in per command and dedupe a retry (ADR 0016, Idempotency-Key Mechanism), threaded from the
-user surface through both hosts (ADR 0021, Idempotency-Key Threading on the User-Dispatch
-Path).
+The five behaviors in `src/Application/Pipelines/` run in the order `AddApplication`
+registers them. Logging wraps authorization, idempotency, workflow coordination and validation.
+Authorization precedes idempotency, so an unauthorized attempt is logged and consumes
+no idempotency storage (ADR 0028). The API requires an idempotency key (ADRs 0016 and 0021).
+For keyed aggregate writes the durable receipt lives in the event metadata. The command
+cache can be repaired after a crash (ADR 0055).
 
 The handler loads an aggregate through `IEventStoreRepository<TAggregate>`, calls a command
-method, and saves. The repository builds envelopes and appends. Events and their outbox rows
-land in one transaction on the relational adapters. Process-manager events take the same table
+method, and saves. The repository acknowledges only the pending events whose append succeeded
+(ADR 0057). Events and their outbox rows land in one transaction on the relational adapters.
+Process-manager events take the same table
 and skip the outbox, because they are internal coordination state rather than an integration
 contract (ADR 0013, PM Events Same Table, No Outbox).
 
@@ -132,7 +130,9 @@ pipeline and accessor machinery while supplying context rather than minting it (
 CausedCommandBus for Process Managers). Its handler contract and the way a failed command
 signals back are ADR 0015 (Process-Manager Handler Contract and Command-Failure Signaling).
 Timeouts come from a delay queue holding scheduled commands (ADR 0017, Timeouts via a
-PostgreSQL Delay Queue).
+PostgreSQL Delay Queue). Fulfillment and returns limit concurrent line dispatches and
+serialize changes to each SKU within that workflow. A write conflict leaves the step
+retryable with its original keys (ADRs 0055 through 0057).
 
 ## Multi-tenancy
 
@@ -189,14 +189,16 @@ the upcaster pipeline lifts a stored shape to the current one at read time witho
 mutating what is stored (ADR 0050, Event Versioning and the Upcaster Seam). The seam that
 serves it is consolidated in `src/Infrastructure/Versioning/` rather than duplicated per
 adapter, which is the one place ADR 0004's revisit trigger fired and factoring won (ADR 0048,
-Versioning Seam Consolidation).
+Versioning Seam Consolidation). The registered storage name and current schema version
+govern new aggregate writes across all four persistent adapters (ADR 0057).
 
 Snapshots take the opposite strategy for their own schema changes: an old snapshot is discarded
 and rebuilt rather than upcast, because a snapshot is derived state and replaying is cheaper
 than maintaining a second upcaster chain (ADR 0051, Order Aggregate Snapshotting and the
 Snapshotting Repository). The snapshot leg's timeout is discriminated from the replay leg's so
 a slow snapshot read is not reported as a slow replay (ADR 0036, Snapshot-Leg Timeout
-Discrimination).
+Discrimination). ADR 0057 covers unusable mementos, receipt checks across the snapshot
+boundary and acknowledgement after persistence.
 
 ## Migration runners
 
@@ -249,11 +251,8 @@ A stale fact inside an accepted ADR, a renumbered phase or a retired type name, 
 the body in place, because leaving a fact wrong to preserve the letter of immutability makes the
 corpus less true rather than more.
 
-All three are in use. ADR 0027 is the first shape and ADR 0025 the second. The third is not an
-exception but the common case: thirty-six of the fifty-three carry a post-creation body
-correction, across forty-eight commits, and commit `1045862` alone renumbered phases in twenty of
-them. Immutability here means the number is never reused and the decision is never quietly
-reversed, not that the text is frozen.
+ADR 0027 illustrates supersession and ADR 0025 an amendment. Commit `1045862` corrected phase
+numbers in several records. Keep the numbers stable and record each change of decision explicitly.
 
 `docs/architecture/cross-context-vocabulary.md` is live documentation of the context boundaries;
 the four `phase-N-readiness.md` files beside it are historical records of phase-entry

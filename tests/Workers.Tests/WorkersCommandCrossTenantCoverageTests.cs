@@ -93,8 +93,9 @@ public class WorkersCommandCrossTenantCoverageTests : IClassFixture<PostgresFixt
         var eventStore = host.Services.GetRequiredService<IEventStore>();
 
         // The PM lives on OtherTenant's stream, so OtherTenant's OrderPlaced is what caused it.
-        await SeedPlacedOrderAsync(eventStore, orderId, WellKnownTenants.Default);
-        var causing = await SeedPlacedOrderAsync(eventStore, orderId, OtherTenant);
+        var seed = new HostEventSeed(host.Services, SeededAt, "workers-cross-tenant-coverage");
+        await SeedPlacedOrderAsync(seed, orderId, WellKnownTenants.Default);
+        var causing = await SeedPlacedOrderAsync(seed, orderId, OtherTenant);
         await SeedPmAtAwaitingPaymentAsync(host, orderId, causing);
         await SeedDueTimeoutRowAsync(
             host, orderId, new TimeoutAwaitingPaymentForOrder(orderId), AwaitPaymentTimeoutStep, OtherTenant);
@@ -116,10 +117,11 @@ public class WorkersCommandCrossTenantCoverageTests : IClassFixture<PostgresFixt
         var eventStore = host.Services.GetRequiredService<IEventStore>();
 
         // The PM lives on OtherTenant's stream, so OtherTenant's OrderPlaced is what caused it.
-        await SeedPlacedOrderAsync(eventStore, orderId, WellKnownTenants.Default);
-        var causing = await SeedPlacedOrderAsync(eventStore, orderId, OtherTenant);
+        var seed = new HostEventSeed(host.Services, SeededAt, "workers-cross-tenant-coverage");
+        await SeedPlacedOrderAsync(seed, orderId, WellKnownTenants.Default);
+        var causing = await SeedPlacedOrderAsync(seed, orderId, OtherTenant);
         await SeedPmAtAwaitingDispatchAsync(host, orderId, paymentId, causing);
-        await SeedPaymentAuthorizedAsync(eventStore, orderId, paymentId, OtherTenant);
+        await SeedPaymentAuthorizedAsync(seed, orderId, paymentId, OtherTenant);
         await SeedDueTimeoutRowAsync(
             host, orderId, new TimeoutAwaitingDispatchForOrder(orderId), AwaitDispatchTimeoutStep, OtherTenant);
 
@@ -183,37 +185,26 @@ public class WorkersCommandCrossTenantCoverageTests : IClassFixture<PostgresFixt
     }
 
     // Returns the OrderPlaced envelope's metadata, the causing event for the PM seeded under this tenant.
-    private static async Task<EventMetadata> SeedPlacedOrderAsync(
-        IEventStore eventStore, Guid orderId, TenantId tenant)
+    private static Task<EventMetadata> SeedPlacedOrderAsync(HostEventSeed seed, Guid orderId, TenantId tenant)
     {
         var stream = StreamId.ForAggregate<Order>(tenant, orderId);
         var customerId = Guid.NewGuid();
         var lineId = Guid.NewGuid();
-        var orderPlaced = Envelope(
-            stream, 4, new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), SeededAt), tenant);
-
-        await eventStore.AppendAsync(stream, 0,
+        return seed.AppendAsync(stream,
         [
-            Envelope(stream, 1, new OrderDrafted(orderId, customerId, SeededAt, "web"), tenant),
-            Envelope(stream, 2, new OrderLineAdded(orderId, lineId, "SKU-1", 1, new Money(20m, Currency.USD), SeededAt), tenant),
-            Envelope(stream, 3, new ShippingAddressSet(orderId, new Address("1 Main St", "Smalltown", "12345", "US"), SeededAt), tenant),
-            orderPlaced,
-        ], CancellationToken.None);
-
-        return orderPlaced.Metadata;
+            new OrderDrafted(orderId, customerId, SeededAt, "web"),
+            new OrderLineAdded(orderId, lineId, "SKU-1", 1, new Money(20m, Currency.USD), SeededAt),
+            new ShippingAddressSet(orderId, new Address("1 Main St", "Smalltown", "12345", "US"), SeededAt),
+            new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), SeededAt),
+        ], tenant);
     }
 
-    private static async Task SeedPaymentAuthorizedAsync(
-        IEventStore eventStore, Guid orderId, Guid paymentId, TenantId tenant)
+    private static Task SeedPaymentAuthorizedAsync(
+        HostEventSeed seed, Guid orderId, Guid paymentId, TenantId tenant)
     {
         var stream = StreamId.ForAggregate<Payment>(tenant, paymentId);
-        await eventStore.AppendAsync(stream, 0,
-        [
-            Envelope(
-                stream, 1,
-                new PaymentAuthorized(paymentId, orderId, new Money(20m, Currency.USD), "pm-ref-test", SeededAt),
-                tenant),
-        ], CancellationToken.None);
+        return seed.AppendAsync(stream,
+            [new PaymentAuthorized(paymentId, orderId, new Money(20m, Currency.USD), "pm-ref-test", SeededAt)], tenant);
     }
 
     // The due row form per the delay-queue serializer (ADR 0017): command_type is the registered type
@@ -279,28 +270,5 @@ public class WorkersCommandCrossTenantCoverageTests : IClassFixture<PostgresFixt
         var events = await eventStore.ReadStreamAsync(StreamId.ForAggregate<Payment>(tenant, paymentId), fromVersion: 0);
         events.Should().Contain(e => e.EventType == nameof(PaymentVoided));
         events.Should().AllSatisfy(e => e.Metadata.Tenant.Should().Be(tenant));
-    }
-
-    private static EventEnvelope Envelope(StreamId streamId, int version, IDomainEvent payload, TenantId tenant)
-    {
-        var eventId = Guid.NewGuid();
-        var metadata = new EventMetadata(
-            EventId: eventId,
-            CorrelationId: Guid.NewGuid(),
-            CausationId: Guid.NewGuid(),
-            ActorId: Guid.Empty,
-            Source: "workers-cross-tenant-coverage",
-            OccurredUtc: SeededAt,
-            Tenant: tenant);
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: version,
-            EventId: eventId,
-            EventType: payload.GetType().Name,
-            EventVersion: 1,
-            Payload: payload,
-            Metadata: metadata,
-            OccurredUtc: SeededAt,
-            GlobalPosition: 0);
     }
 }

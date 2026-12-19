@@ -4,6 +4,7 @@ using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Infrastructure.EventStore.InMemory;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace EventSourcingCqrs.Application.Tests;
@@ -18,6 +19,31 @@ public sealed class EventStoreRepositoryTenantTests
     private static readonly DateTime At = new(2026, 5, 21, 12, 0, 0, DateTimeKind.Utc);
     private static readonly TenantId Tenant =
         TenantId.From(Guid.Parse("44444444-4444-4444-4444-444444444444"));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_tenant_scoped_save_without_a_command_context_routes_the_feed_to_that_tenant(bool snapshotting)
+    {
+        var store = new InMemoryEventStore();
+        var tenants = new StubTenantAccessor { Current = Tenant };
+        var context = new StubCommandContextAccessor();
+        IEventStoreRepository<Order> repo = snapshotting
+            ? new SnapshottingEventStoreRepository<Order, OrderSnapshot>(store, context, tenants,
+                new StubCurrentVersions(), new RecordingSnapshotStore(), OrderSnapshot.SnapshotSchemaVersion,
+                NullLogger<SnapshottingEventStoreRepository<Order, OrderSnapshot>>.Instance)
+            : new EventStoreRepository<Order>(store, context, tenants, new StubCurrentVersions());
+        var order = Order.Draft(OrderId, CustomerId, At, "web");
+        order.Cancel("duplicate", CustomerId, At);
+
+        await repo.SaveAsync(order, default);
+
+        var stream = StreamId.ForAggregate<Order>(Tenant, OrderId);
+        var events = await store.ReadStreamAsync(stream);
+        events.Should().HaveCount(2).And.OnlyContain(e => e.Metadata.Tenant == Tenant);
+        (await store.ReadAllForTenantAsync(WellKnownTenants.Default, 0, long.MaxValue).ToListAsync())
+            .Should().BeEmpty();
+    }
 
     [Fact]
     public async Task SaveAsync_with_a_command_context_but_no_tenant_throws_MissingTenantContextException()

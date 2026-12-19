@@ -56,8 +56,9 @@ public class PostgresEventStore_ProcessManager_Tests : IClassFixture<PostgresFix
         await using var dataSource = NpgsqlDataSource.Create(connStr);
         var store = NewStore(dataSource);
 
+        var stream = PmStream();
         await store.AppendProcessManagerEventsAsync(
-            PmStream(), 0, Envelopes(PmStream(), 1), CancellationToken.None);
+            stream, 0, Envelopes(stream, 1), CancellationToken.None);
 
         (await CountAsync(connStr, "event_store.events")).Should().Be(1);
         (await CountAsync(connStr, "event_store.outbox")).Should().Be(0);
@@ -70,8 +71,9 @@ public class PostgresEventStore_ProcessManager_Tests : IClassFixture<PostgresFix
         await using var dataSource = NpgsqlDataSource.Create(connStr);
         var store = NewStore(dataSource);
 
+        var stream = PmStream();
         await store.AppendProcessManagerEventsAsync(
-            PmStream(), 0, Envelopes(PmStream(), 2), CancellationToken.None);
+            stream, 0, Envelopes(stream, 2), CancellationToken.None);
 
         var all = new List<EventEnvelope>();
         await foreach (var e in store.ReadAllAsync(0, CancellationToken.None))

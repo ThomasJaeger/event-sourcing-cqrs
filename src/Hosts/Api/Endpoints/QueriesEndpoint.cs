@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Security.Claims;
-using System.Text.Json;
 using EventSourcingCqrs.Application;
 using EventSourcingCqrs.Application.Authentication;
 using EventSourcingCqrs.Domain.Abstractions;
@@ -34,8 +33,11 @@ public static class QueriesEndpoint
     {
         if (string.IsNullOrWhiteSpace(envelope.Type))
         {
-            return Results.BadRequest(new { code = "MISSING_TYPE",
-                message = "The query envelope's type is required." });
+            return Results.BadRequest(new
+            {
+                code = "MISSING_TYPE",
+                message = "The query envelope's type is required."
+            });
         }
 
         Type queryType;
@@ -45,23 +47,22 @@ public static class QueriesEndpoint
         }
         catch (UnknownQueryTypeException)
         {
-            return Results.BadRequest(new { code = "UNKNOWN_TYPE",
-                message = $"'{envelope.Type}' is not a known query type." });
+            return Results.BadRequest(new
+            {
+                code = "UNKNOWN_TYPE",
+                message = $"'{envelope.Type}' is not a known query type."
+            });
         }
 
-        object? query;
-        try
-        {
-            query = envelope.Payload.Deserialize(queryType, jsonOptions.Value.SerializerOptions);
-        }
-        catch (JsonException ex)
-        {
-            return Results.BadRequest(new { code = "MALFORMED_PAYLOAD", message = ex.Message });
-        }
+        var query = DispatchPayload.Read(
+            envelope.Payload, queryType, jsonOptions.Value.SerializerOptions);
         if (query is null)
         {
-            return Results.BadRequest(new { code = "MALFORMED_PAYLOAD",
-                message = $"The payload could not be read as '{envelope.Type}'." });
+            return Results.BadRequest(new
+            {
+                code = "MALFORMED_PAYLOAD",
+                message = $"The payload could not be read as '{envelope.Type}'."
+            });
         }
 
         // The route requires authentication, so the principal is established and carries the actor id as

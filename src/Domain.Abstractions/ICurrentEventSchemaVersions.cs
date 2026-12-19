@@ -7,6 +7,10 @@ namespace EventSourcingCqrs.Domain.Abstractions;
 // write stamps and the version a read expects can never disagree. Pattern from Chapter 11: Upcasting.
 public interface ICurrentEventSchemaVersions
 {
+    // Most events use the CLR name. A registry can preserve a stable storage
+    // name across a rename, including when selecting the version to write.
+    string StorageNameFor(Type eventType) => eventType.Name;
+
     // The version a newly written event of this storage name carries: the number of shapes in its
     // lineage, which is 1 for a type with no upcasters.
     int CurrentVersionFor(string storageName);

@@ -75,8 +75,8 @@ public sealed class SqlServerEventStore : IEventStore
         IReadOnlyList<EventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
@@ -86,11 +86,11 @@ public sealed class SqlServerEventStore : IEventStore
 
         try
         {
-            await SerializePositionAssignmentAsync(connection, transaction, ct);
+            await LockAndCheckVersionAsync(connection, transaction, streamId, expectedVersion, ct);
 
-            foreach (var envelope in events)
+            foreach (var envelope in batch)
             {
-                var eventTypeName = _registry.NameFor(envelope.Payload.GetType());
+                var eventTypeName = _registry.NameForAppend(envelope, _pipeline);
                 var payloadJson = JsonSerializer.Serialize(
                     envelope.Payload, envelope.Payload.GetType(), _jsonOptions);
                 var metadataJson = JsonSerializer.Serialize(envelope.Metadata, _jsonOptions);
@@ -206,8 +206,8 @@ public sealed class SqlServerEventStore : IEventStore
         IReadOnlyList<ProcessManagerEventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
@@ -217,9 +217,9 @@ public sealed class SqlServerEventStore : IEventStore
 
         try
         {
-            await SerializePositionAssignmentAsync(connection, transaction, ct);
+            await LockAndCheckVersionAsync(connection, transaction, streamId, expectedVersion, ct);
 
-            foreach (var envelope in events)
+            foreach (var envelope in batch)
             {
                 var eventTypeName = _pmRegistry.NameFor(envelope.Payload.GetType());
                 var payloadJson = JsonSerializer.Serialize(
@@ -433,33 +433,37 @@ public sealed class SqlServerEventStore : IEventStore
     // Event rows become visible in global_position commit order (AppendLockResource, ADR 0044).
     // Transaction scope, so the lock releases at commit or rollback with no cleanup code, which
     // is what pg_advisory_xact_lock gives the PostgreSQL adapter.
-    private static async Task SerializePositionAssignmentAsync(
-        SqlConnection connection, SqlTransaction transaction, CancellationToken ct)
+    private static async Task LockAndCheckVersionAsync(
+        SqlConnection connection, SqlTransaction transaction,
+        StreamId streamId, int expectedVersion, CancellationToken ct)
     {
-        await using var takeLock = new SqlCommand("sp_getapplock", connection, transaction)
-        { CommandType = CommandType.StoredProcedure };
+        // Read the head after acquiring the lock, in the same round trip. Uniqueness
+        // alone would accept a future version and leave a hole in the stream.
+        await using var takeLock = new SqlCommand("""
+            DECLARE @result int;
+            EXEC @result = sp_getapplock @Resource = @Resource, @LockMode = 'Exclusive',
+                @LockOwner = 'Transaction', @LockTimeout = -1;
+            SELECT @result, COALESCE(MAX(stream_version), 0)
+            FROM event_store.events WHERE stream_id = @stream_id;
+            """, connection, transaction);
         takeLock.Parameters.Add("@Resource", SqlDbType.NVarChar, 255).Value = AppendLockResource;
-        takeLock.Parameters.Add("@LockMode", SqlDbType.NVarChar, 32).Value = "Exclusive";
-        takeLock.Parameters.Add("@LockOwner", SqlDbType.NVarChar, 32).Value = "Transaction";
-
-        // Wait indefinitely, mirroring pg_advisory_xact_lock's blocking semantics. An append that
-        // gave up on the lock would be an append that silently declined to serialize.
-        takeLock.Parameters.Add("@LockTimeout", SqlDbType.Int).Value = -1;
-
-        var returnValue = takeLock.Parameters.Add("@ReturnValue", SqlDbType.Int);
-        returnValue.Direction = ParameterDirection.ReturnValue;
-        await takeLock.ExecuteNonQueryAsync(ct);
+        AddIdentifier(takeLock, "stream_id", streamId.Value);
+        await using var reader = await takeLock.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidOperationException("The append lock query did not return a stream version.");
 
         // 0 granted immediately, 1 granted after waiting. Anything negative means the lock was
         // not taken, and appending without it would break the ADR 0044 invariant, so fail loudly
         // rather than write an unserialized position.
-        var result = (int)returnValue.Value;
+        var result = reader.GetInt32(0);
         if (result is not (0 or 1))
         {
             throw new InvalidOperationException(
                 $"Could not acquire the append lock '{AppendLockResource}'. " +
                 $"sp_getapplock returned {result}.");
         }
+        if (reader.GetInt32(1) != expectedVersion)
+            throw new ConcurrencyException(streamId, expectedVersion);
     }
 
     // The concurrency translation. SqlException carries no structured constraint-name field, the

@@ -20,10 +20,11 @@ namespace EventSourcingCqrs.Domain.Abstractions;
 public sealed record StreamId
 {
     public string Value { get; }
+    internal Guid TenantValue { get; }
 
     private StreamId(string value)
     {
-        if (!IsWellFormed(value))
+        if (!TryParseTenant(value, out var tenant))
         {
             throw new ArgumentException(
                 $"'{value}' is not a valid stream id; expected '{{prefix}}:{{guid:N}}' " +
@@ -31,6 +32,7 @@ public sealed record StreamId
                 nameof(value));
         }
         Value = value;
+        TenantValue = tenant;
     }
 
     // Aggregate prefix is the lowercased aggregate type name (Order -> "order").
@@ -64,8 +66,9 @@ public sealed record StreamId
     // three is the tenant-scoped {prefix}:{tenant:N}:{guid:N}. The prefix must be
     // non-empty and each guid segment a compact-form guid. Prefix-family checks
     // stay a read-side routing concern, so they are not validated here.
-    private static bool IsWellFormed(string value)
+    private static bool TryParseTenant(string value, out Guid tenant)
     {
+        tenant = WellKnownTenants.Default.Value;
         if (string.IsNullOrEmpty(value))
         {
             return false;
@@ -75,13 +78,7 @@ public sealed record StreamId
         {
             return false;
         }
-        for (var i = 1; i < segments.Length; i++)
-        {
-            if (!Guid.TryParseExact(segments[i], "N", out _))
-            {
-                return false;
-            }
-        }
-        return true;
+        return Guid.TryParseExact(segments[^1], "N", out _)
+            && (segments.Length == 2 || Guid.TryParseExact(segments[1], "N", out tenant));
     }
 }

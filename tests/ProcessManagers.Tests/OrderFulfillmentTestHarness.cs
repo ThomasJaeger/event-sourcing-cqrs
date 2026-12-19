@@ -30,6 +30,7 @@ internal sealed class RecordingCausedCommandBus : ICausedCommandBus
     /// type.
     /// </summary>
     public Func<ICommand, CommandOutcome> OutcomeFor { get; set; } = _ => CommandOutcome.Success();
+    public Func<ICommand, Task>? OnDispatch { get; set; }
 
     public IReadOnlyList<RecordedDispatch> Dispatched => _dispatched;
 
@@ -47,7 +48,7 @@ internal sealed class RecordingCausedCommandBus : ICausedCommandBus
             throw outcome.Failure!;
         }
 
-        return Task.CompletedTask;
+        return OnDispatch?.Invoke(command) ?? Task.CompletedTask;
     }
 }
 

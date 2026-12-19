@@ -14,12 +14,8 @@ namespace EventSourcingCqrs.Application.Tests;
 // its schema no longer matches; SaveAsync captures a fresh memento when the append crosses a snapshot
 // interval, and a capture failure never fails the command.
 //
-// S2b RED: SnapshottingEventStoreRepository.LoadAsync and SaveAsync are throwing skeletons, so every
-// fact fails at its SUT call with a NotImplementedException, before its assertions. The behavior these
-// facts pin lands in S2b GREEN, which turns them green with no assertion edited.
-//
-// The facts drive the SUT over the real InMemoryEventStore (wrapped in RecordingEventStore only to
-// observe the read position) and a RecordingSnapshotStore that honors the schema-version filter. A
+// The facts use the real InMemoryEventStore (wrapped to observe reads and inject write failures)
+// and a RecordingSnapshotStore that honors the schema-version filter. A
 // small snapshotInterval is injected through the constructor seam so the boundary math is testable
 // without materializing fifty events; production defaults the interval to 50.
 public sealed class SnapshottingEventStoreRepositoryTests
@@ -37,6 +33,154 @@ public sealed class SnapshottingEventStoreRepositoryTests
 
     private static readonly StreamId Stream =
         StreamId.ForAggregate<Order>(WellKnownTenants.Default, OrderId);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_append_failure_preserves_the_complete_batch_for_retry(bool snapshotting)
+    {
+        var store = new RecordingEventStore(new InMemoryEventStore())
+        {
+            AppendFailure = new IOException("Store unreachable before append")
+        };
+        var snapshots = new RecordingSnapshotStore();
+        IEventStoreRepository<Order> repo = snapshotting
+            ? SnapshottingRepo(store, snapshots, interval: 2)
+            : PlainRepo(store);
+        var order = Order.Draft(OrderId, CustomerId, At, "web");
+        order.AddLine(Line1, "SKU-1", 2, TenUsd, At);
+
+        Func<Task> save = () => repo.SaveAsync(order, default);
+        await save.Should().ThrowAsync<IOException>();
+        snapshots.Saves.Should().BeEmpty();
+        store.AppendFailure = null;
+        await save();
+        await save();
+
+        var persisted = await store.ReadStreamAsync(Stream);
+        persisted.Select(e => e.StreamVersion).Should().Equal(1, 2);
+        persisted[1].Metadata.CausationId.Should().Be(persisted[0].EventId);
+        (await repo.LoadAsync(OrderId, default)).Should().BeEquivalentTo(order);
+        snapshots.Saves.Should().HaveCount(snapshotting ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task State_changed_during_append_never_lands_in_the_wrong_snapshot()
+    {
+        var order = Order.Draft(OrderId, CustomerId, At, "web");
+        var store = new RecordingEventStore(new InMemoryEventStore())
+        {
+            AfterAppend = () => order.AddLine(Line1, "SKU-1", 1, TenUsd, At)
+        };
+        var snapshots = new RecordingSnapshotStore();
+        var repo = SnapshottingRepo(store, snapshots, interval: 1);
+
+        await repo.SaveAsync(order, default);
+
+        snapshots.Saves.Should().BeEmpty();
+        (await repo.LoadAsync(OrderId, default))!.Lines.Should().BeEmpty();
+        store.AfterAppend = null;
+        await repo.SaveAsync(order, default);
+        snapshots.Saves.Should().ContainSingle().Which.StreamVersion.Should().Be(2);
+        (await repo.LoadAsync(OrderId, default))!.Lines.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("broken-lines")]
+    [InlineData("invalid-version")]
+    [InlineData("ahead-of-history")]
+    public async Task A_damaged_snapshot_causes_a_logged_replay_from_the_start(string damage)
+    {
+        var store = new RecordingEventStore(new InMemoryEventStore());
+        var expected = await SeedFivePlacedEventsAsync(store);
+        var snapshots = new RecordingSnapshotStore();
+        var snapshot = await SnapshotAtAsync(store, 3);
+        if (damage == "broken-lines") snapshot = snapshot with { Lines = null! };
+        var version = damage switch
+        {
+            "invalid-version" => 0,
+            "ahead-of-history" => expected.Version + 1,
+            _ => 3,
+        };
+        snapshots.Seed(Stream, snapshot, version, OrderSchema);
+        var logger = NewLogger();
+
+        var loaded = await SnapshottingRepo(store, snapshots, logger).LoadAsync(OrderId, default);
+
+        store.LastReadFromVersion.Should().Be(0);
+        loaded.Should().BeEquivalentTo(expected);
+        logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_write_between_the_empty_tail_and_the_boundary_read_is_applied_once()
+    {
+        var store = new InMemoryEventStore();
+        var writer = PlainRepo(store);
+        var order = Order.Draft(OrderId, CustomerId, At, "test");
+        order.AddLine(Line1, "SKU-1", 1, TenUsd, At);
+        await writer.SaveAsync(order, default);
+        var snapshots = new RecordingSnapshotStore();
+        snapshots.Seed(Stream, order.ToSnapshot(), order.Version, OrderSchema);
+        var recording = new RecordingEventStore(store)
+        {
+            BeforeReadAsync = async fromVersion =>
+            {
+                if (fromVersion != 1) return;
+                order.AddLine(Line2, "SKU-2", 2, TenUsd, At);
+                await writer.SaveAsync(order, default);
+            }
+        };
+
+        var loaded = await SnapshottingRepo(recording, snapshots).LoadAsync(OrderId, default);
+
+        recording.ReadFromVersions.Should().Equal(2, 1);
+        loaded!.Version.Should().Be(3);
+        loaded.Should().BeEquivalentTo(order);
+    }
+
+    [Fact]
+    public async Task An_orphaned_snapshot_cannot_recreate_an_order_missing_from_the_log()
+    {
+        var store = new InMemoryEventStore();
+        var snapshots = new RecordingSnapshotStore();
+        var order = Order.Draft(OrderId, CustomerId, At, "test");
+        snapshots.Seed(Stream, order.ToSnapshot(), order.Version, OrderSchema);
+
+        var loaded = await SnapshottingRepo(store, snapshots).LoadAsync(OrderId, default);
+
+        loaded.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_failed_cache_read_allows_replay_but_cancellation_still_stops_the_load()
+    {
+        var store = new RecordingEventStore(new InMemoryEventStore());
+        var expected = await SeedFivePlacedEventsAsync(store);
+        var unavailable = new RecordingSnapshotStore { LoadFailure = new IOException("Cache unavailable") };
+        var restored = await SnapshottingRepo(store, unavailable).LoadAsync(OrderId, default);
+        restored.Should().BeEquivalentTo(expected);
+
+        store.ReadFromVersions.Clear();
+        var cancelled = new RecordingSnapshotStore { LoadFailure = new OperationCanceledException() };
+        Func<Task> load = () => SnapshottingRepo(store, cancelled).LoadAsync(OrderId, default);
+        await load.Should().ThrowAsync<OperationCanceledException>();
+        store.ReadFromVersions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_snapshot_for_a_different_order_is_discarded_before_replaying_the_tail()
+    {
+        var store = new InMemoryEventStore();
+        var expected = await SeedFivePlacedEventsAsync(store);
+        var snapshots = new RecordingSnapshotStore();
+        var unrelated = Order.Draft(Guid.NewGuid(), Guid.NewGuid(), At, "web");
+        snapshots.Seed(Stream, unrelated.ToSnapshot(), streamVersion: 1, schemaVersion: OrderSchema);
+
+        var loaded = await SnapshottingRepo(store, snapshots).LoadAsync(OrderId, default);
+
+        loaded.Should().BeEquivalentTo(expected);
+    }
 
     [Fact]
     public async Task A_snapshot_cannot_hide_a_committed_command_receipt()

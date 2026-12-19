@@ -3,9 +3,36 @@
 Companion code for the book *Event Sourcing & CQRS: A Comprehensive and Practical Guide to
 Deeper Insights in Your Software Solutions* by Thomas Jaeger.
 
-This is a production-grade reference implementation, not a sample. It exists to be cloned,
-run, read, and adapted, including for commercial services. It is tagged v1.0.0, the release the
-book describes, and development continues on main past the tag.
+The book describes the code tagged `v1.0.0`. Development continues on `main`. You can
+clone, run, and adapt this production-grade reference implementation for commercial services.
+
+## Reliability improvements on main
+
+- **Saving and replaying events.** All four event stores reject gaps in stream versions,
+  mismatched tenants, and new aggregate events labelled with an old schema. Aggregates
+  and process managers keep pending events until the store confirms the write. If a
+  snapshot is ahead of the stored history, the repository replays the stream.
+- **Fulfilling orders.** When an order has several lines for the same SKU, the
+  fulfillment process reserves them in sequence. A worker can retry a reservation
+  conflict without cancelling an otherwise valid order.
+- **Recovering after an outage.** If DynamoDB Streams is unavailable, Workers can
+  catch up from the event log using its saved checkpoint. PostgreSQL listeners release
+  their connections when a subscription fails so retries can use the pool.
+- **Storing retry keys and totals.** SQL Server now distinguishes keys that differ
+  by case, Unicode characters, or trailing spaces. PostgreSQL can store a customer's
+  lifetime purchases even when their sum exceeds the limit for a single order.
+- **Diagnosing API errors.** Missing or unreadable command and query payloads return
+  HTTP 400. Unexpected failures return a trace ID that operators can look up in the
+  server logs.
+
+See the [failures and regression tests](docs/production-readiness.md#what-the-review-changed)
+and [ADR 0057](docs/adr/0057-append-integrity-and-recovery.md) for the reasoning behind
+these changes. Before adapting the code, review the [decisions for another
+industry](docs/production-readiness.md#decisions-for-another-industry).
+
+**Upgrading an existing deployment?** Follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
+before restarting any host. PostgreSQL migration `0030` applies to every deployment.
+SQL Server event stores also require migration `0007`.
 
 ## Workspaces
 
@@ -41,24 +68,30 @@ in PostgreSQL over a mix of relational tables and JSONB.
 outbox, and an AdminConsole carrying the operational tools. Role-based authorization and
 tenant isolation run through all of them.
 
-Fifty-three architecture decision records in `docs/adr/` carry the reasoning, including the ones
-that constrain the shape: adapters are self-contained (ADR 0004), production quality wins over
-teaching clarity (ADR 0025), and global position is commit-ordered (ADR 0044).
+The [architecture decision records](docs/adr/) explain why adapters are self-contained
+(ADR 0004), production quality wins over teaching clarity (ADR 0025), and global position
+is commit-ordered (ADR 0044).
 
 ## Running it
 
-You need Docker and the .NET 10 SDK. On Windows 11, run Docker Desktop with Linux
-containers and use PowerShell (including the VS Code integrated terminal). From the repository root:
+You need Docker, the .NET 10 SDK, the matching ASP.NET Core targeting pack and the
+ASP.NET Core 10 shared runtime. Install current servicing updates on build machines
+and hosts. Some Linux distributions package the targeting pack separately. If restore
+reports `NETSDK1226` for `Microsoft.AspNetCore.App`, check that the SDK selected by
+`dotnet --info` has `packs/Microsoft.AspNetCore.App.Ref` under its .NET installation.
+
+On Windows 11, run Docker Desktop with Linux containers and use PowerShell (including
+the VS Code integrated terminal). From the repository root:
 
 ```
 docker compose -f docker/docker-compose.yml up -d
 dotnet dev-certs https --trust
 ```
 
-**That starts the backing stores and nothing else.** The compose file declares four services,
-PostgreSQL on 5432, SQL Server on 1433, KurrentDB on 2113, and LocalStack on 4566. It does not
-start the application. A reader who runs it and opens a browser gets nothing, because no host
-is listening yet.
+**That starts the backing stores only.** Compose publishes the four development services on
+`127.0.0.1` only, with PostgreSQL on 5432, SQL Server on 1433, KurrentDB on 2113, and
+LocalStack on 4566. Start the application hosts separately. Keep the development passwords
+and KurrentDB's insecure mode out of deployed environments.
 
 The certificate is the second half of the same step. The Web host sets the antiforgery cookie
 policy to require a secure request, so it serves over HTTPS and every page returns 500 over
@@ -220,9 +253,28 @@ A missing required key throws at startup with the key named. Nothing falls back 
 
 ### Switching the event store
 
-Set `EVENT_STORE_PROVIDER` and restart. No domain code changes. An unrecognized value fails
+Set `EVENT_STORE_PROVIDER` consistently across the hosts and restart. Changing providers
+does not copy history, receipts, scheduled commands or checkpoints. An unrecognized value fails
 the host at startup with the value named, rather than falling back, because a typo that
 silently composed the other engine would write events to the wrong database.
+
+For the local DynamoDB exercise, keep PostgreSQL for `READ_MODEL_CONNECTION_STRING` and
+use a fresh table. Set the following in each participating host's development shell.
+The two dummy AWS values are for LocalStack only. The SDK consults its usual credential
+sources when the adapter has no explicit credentials.
+
+```sh
+export EVENT_STORE_PROVIDER=DynamoDb
+export EVENT_STORE_DYNAMODB_SERVICE_URL=http://127.0.0.1:4566
+export EVENT_STORE_DYNAMODB_TABLE_NAME=event_store_events
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+```
+
+Start Workers first. Confirm that a write reaches the read model and check the Workers
+log for repeated stream discovery errors. A healthy LocalStack container can still be
+preparing the stream service on first use. Workers can catch up from the event log
+while the stream is unavailable. See [operating the system](docs/production-readiness.md#operating-the-system).
 
 ### Upgrading an existing deployment
 
@@ -230,6 +282,13 @@ Stop old Web, API, Workers, AdminConsole, and seeder processes before installing
 Old Web instances still permit passwordless login; old AdminConsole instances rebuild without
 coordinating with live projections. Configure the operator password hash and restart only upgraded
 hosts before reopening traffic or rebuild operations.
+
+Start one upgraded Workers instance to apply PostgreSQL migration **0030** for every provider
+and SQL Server migration **0007** when SQL Server stores events. The first widens customer
+lifetime totals. The second rebuilds the receipt key index to distinguish exact UTF-8 bytes.
+Check old receipts and scheduled commands for character conversion losses before replaying
+ambiguous retries. See the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
+for backup, preflight and recovery steps.
 
 Inventory creation now uses an authoritative SKU registry in the shared PostgreSQL companion
 database; old binaries bypass that registry. The normal Workers migration run installs migration
@@ -257,7 +316,8 @@ and writes nothing.
 
 ### Seeding the demo scenarios
 
-The seeder drives the system through named scenarios, so the read side has something to show
+The seeder uses the PostgreSQL event store. Run it against a disposable PostgreSQL deployment
+with the same connection settings as Workers. The scenarios give the read side something to show
 without arranging each case through the UI. Workers must already be running, because that host
 is where projections advance and no scenario finishes without it.
 
@@ -270,6 +330,11 @@ dotnet run --project src/Demo/Demo.Seeder -- all
 Its usage is `Demo.Seeder <scenario>`, where the scenario is `clean`, `compensation`, `tenants`
 or `all`. With no argument it runs `all`. An unknown scenario exits 64, and a missing connection
 string exits 78 naming the one that is absent.
+
+Use a quiet database for the stock adjustment step, which waits for the inventory
+dashboard to reach the feed head. During fulfillment, the seeder waits for the
+specific customer's order timeline to show the expected event. Each tenant must
+observe its own shipment. A wait that exceeds 30 seconds fails the run.
 
 ### Demonstrating history, audit, and replay
 
@@ -300,11 +365,24 @@ It needs Python 3 and no database; it does not exercise authenticated AdminConso
 The integration tests stand up their own containers through Testcontainers and LocalStack, so
 Docker has to be running. They do not use the compose file above.
 
+The default LocalStack 4.14.0 image downloads its Kinesis backend from npm when it
+first creates a table with Streams enabled. For repeatable runs, CI builds that
+dependency into the image once. To do the same locally, run these commands from
+the repository root while online, then run the tests in the same shell.
+
+```sh
+export ESRCQ_LOCALSTACK_IMAGE=esrcq-localstack:4.14.0
+docker build -t "$ESRCQ_LOCALSTACK_IMAGE" docker/localstack
+```
+
+The tests and Compose both honor this setting. Unset it to use the upstream image.
+Other test images and NuGet packages still need to be available.
+
 ## The migration demo
 
 `src/Migration/` is a standalone Chapter 18 teaching artifact: a CRUD-shaped legacy order
 system and four patterns that carry it toward event sourcing, with its own compose file and
-its own PostgreSQL on 5433 so it runs alongside the main one. See
+its own PostgreSQL on `127.0.0.1:5433` so it runs alongside the main one. See
 [src/Migration/README.md](./src/Migration/README.md).
 
 ## How to extend it

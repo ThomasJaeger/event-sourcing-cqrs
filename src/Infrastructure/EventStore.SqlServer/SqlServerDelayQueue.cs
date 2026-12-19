@@ -45,7 +45,7 @@ public sealed class SqlServerDelayQueue : IDelayQueue
         ArgumentNullException.ThrowIfNull(causingEventMetadata);
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentException.ThrowIfNullOrWhiteSpace(scheduledByStep);
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
 
         var commandType = _registry.NameFor(command.GetType());
         var payloadJson = JsonSerializer.Serialize(command, command.GetType(), _jsonOptions);
@@ -67,7 +67,7 @@ public sealed class SqlServerDelayQueue : IDelayQueue
         AddUuid(cmd, "causation_id", causingEventMetadata.EventId);
         AddUuid(cmd, "actor_id", actor.Id);
         AddIdentifier(cmd, "service_name", actor.ServiceName);
-        AddIdentifier(cmd, "idempotency_key", idempotencyKey);
+        AddText(cmd, "idempotency_key", idempotencyKey);
         AddIdentifier(cmd, "scheduled_by_stream_id", scheduledByStream.Value);
         AddIdentifier(cmd, "scheduled_by_step", scheduledByStep);
 

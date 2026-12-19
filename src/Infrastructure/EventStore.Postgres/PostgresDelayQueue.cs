@@ -44,7 +44,7 @@ public sealed class PostgresDelayQueue : IDelayQueue
         ArgumentNullException.ThrowIfNull(causingEventMetadata);
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentException.ThrowIfNullOrWhiteSpace(scheduledByStep);
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
 
         var commandType = _registry.NameFor(command.GetType());
         var payloadJson = JsonSerializer.Serialize(command, command.GetType(), _jsonOptions);

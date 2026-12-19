@@ -69,7 +69,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         h.MapSku("sku", Guid.NewGuid());
         await h.SeedOrder(BuildOrder(id, (line, "sku", 1)));
         await h.Receive(new OrderPlaced(id, Guid.NewGuid(), Usd(10), Now));
-        await h.Receive(new PaymentAuthorized(Guid.NewGuid(), id, Usd(10), "card", Now));
+        await h.Receive(AuthorizationFor(h, id));
         var pm = (await h.LoadPm(id))!;
         await h.SeedShipment(Shipment.Schedule(pm.ShipmentId, id, Destination,
             [new ShipmentLine(id, line, "sku", 1)], Now));
@@ -93,7 +93,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await h.Receive(new OrderPlaced(id, Guid.NewGuid(), Usd(10), Now));
         h.Bus.OutcomeFor = command => command is VoidPayment
             ? CommandOutcome.Failed(new DomainException("void rejected")) : CommandOutcome.Success();
-        Func<Task> receive = () => h.Receive(new PaymentAuthorized(Guid.NewGuid(), id, Usd(10), "card", Now));
+        Func<Task> receive = () => h.Receive(AuthorizationFor(h, id));
         await receive.Should().ThrowAsync<DomainException>();
         (await h.LoadPm(id))!.State.Should().Be(OrderFulfillmentState.AwaitingInventory);
         h.Bus.OutcomeFor = _ => CommandOutcome.Success();
@@ -154,7 +154,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         h.MapSku("sku", Guid.NewGuid());
         await h.SeedOrder(BuildOrder(id, (line, "sku", 1)));
         await h.Receive(new OrderPlaced(id, Guid.NewGuid(), Usd(10), Now));
-        await h.Receive(new PaymentAuthorized(Guid.NewGuid(), id, Usd(10), "card", Now));
+        await h.Receive(AuthorizationFor(h, id));
         var pm = (await h.LoadPm(id))!;
         var shipment = Shipment.Schedule(pm.ShipmentId, id, Destination,
             [new ShipmentLine(id, line, "sku", 1)], Now);
@@ -177,7 +177,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (line1, "SKU-1", 2), (line2, "SKU-2", 3)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(50m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(50m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
 
         var afterPayment = await harness.LoadPm(orderId);
         afterPayment!.State.Should().Be(OrderFulfillmentState.AwaitingDispatch);
@@ -232,7 +232,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (Guid.NewGuid(), "SKU-1", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(40m), Now));
-        var auth = new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(40m), "card", Now);
+        var auth = AuthorizationFor(harness, orderId);
         await harness.Receive(auth);
         var reservationsAfterFirst = (await harness.LoadPm(orderId))!.Reservations.Count;
         await harness.Receive(auth);
@@ -258,7 +258,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (lineA, "SKU-A", 1), (lineB, "SKU-B", 1), (lineC, "SKU-C", 1)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(60m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(60m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
 
         var stream = PmStream(orderId);
         harness.Dispatched.Where(d => d.Command is ReserveInventory).Select(d => d.IdempotencyKey)
@@ -280,7 +280,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (line1, "SKU-1", 1)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(25m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(25m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
         var shipmentId = (await harness.LoadPm(orderId))!.ShipmentId;
         await harness.SeedShipment(Shipment.Schedule(
             shipmentId, orderId, Destination, [new ShipmentLine(orderId, line1, "SKU-1", 1)], Now));
@@ -344,7 +344,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (Guid.NewGuid(), "SKU-1", 1), (Guid.NewGuid(), "SKU-2", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(40m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(40m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
 
         var stream = PmStream(orderId);
         harness.Dispatched.Where(d => d.Command is VoidPayment).Should().ContainSingle()
@@ -368,7 +368,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (reserved, "SKU-OK", 1), (failed, "SKU-MISSING", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(40m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(40m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
 
         var stream = PmStream(orderId);
         harness.Dispatched.Where(d => d.Command is ReleaseInventory).Should().ContainSingle()
@@ -396,7 +396,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (lineA, "SKU-A", 1), (lineB, "SKU-B", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(60m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(60m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
 
         var stream = PmStream(orderId);
         // Both reserved lines released; the failed ScheduleShipment dispatched once.
@@ -421,7 +421,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (Guid.NewGuid(), "SKU-OK", 1), (Guid.NewGuid(), "SKU-MISSING", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(40m), Now));
-        var auth = new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(40m), "card", Now);
+        var auth = AuthorizationFor(harness, orderId);
         await harness.Receive(auth);
         var versionAfterFirst = (await harness.LoadPm(orderId))!.Version;
         await harness.Receive(auth);
@@ -448,7 +448,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(30m), Now));
         harness.DelayQueue.Scheduled.Where(s => s.Step == "await-payment-timeout").Should().ContainSingle();
 
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(30m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
         harness.DelayQueue.Cancelled.Where(c => c.Step == "await-payment-timeout").Should().ContainSingle();
         harness.DelayQueue.Scheduled.Where(s => s.Step == "await-dispatch-timeout").Should().ContainSingle();
 
@@ -508,7 +508,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (Guid.NewGuid(), "SKU-1", 1)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(30m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(30m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
         var stateBefore = (await harness.LoadPm(orderId))!.State;
         var dispatchedBefore = harness.Dispatched.Count;
 
@@ -529,7 +529,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (line, "SKU-1", 2)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(30m), Now));
-        await harness.Receive(new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(30m), "card", Now));
+        await harness.Receive(AuthorizationFor(harness, orderId));
         (await harness.LoadPm(orderId))!.State.Should().Be(OrderFulfillmentState.AwaitingDispatch);
 
         await harness.DispatchTimeoutAwaitingDispatch(orderId);
@@ -551,7 +551,7 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         await harness.SeedOrder(BuildOrder(orderId, (Guid.NewGuid(), "SKU-1", 1)));
 
         await harness.Receive(new OrderPlaced(orderId, Guid.NewGuid(), Usd(30m), Now));
-        var auth = new PaymentAuthorized(Guid.NewGuid(), orderId, Usd(30m), "card", Now);
+        var auth = AuthorizationFor(harness, orderId);
         await harness.Receive(auth);
         await harness.Receive(auth);
 
@@ -591,6 +591,13 @@ public sealed class OrderFulfillmentProcessManagerHandlerTests
         tenantFormPm.Should().NotBeNull();
         tenantFormPm!.State.Should().Be(OrderFulfillmentState.AwaitingPayment);
         (await harness.LoadPm(orderId)).Should().BeNull();
+    }
+
+    private static PaymentAuthorized AuthorizationFor(OrderFulfillmentTestHarness harness, Guid orderId)
+    {
+        var request = harness.Dispatched.Select(d => d.Command).OfType<AuthorizePayment>()
+            .Single(c => c.OrderId == orderId);
+        return new PaymentAuthorized(request.PaymentId, orderId, request.Amount, "card", Now);
     }
 
     private static Order BuildOrder(Guid orderId, params (Guid LineId, string Sku, int Qty)[] lines)

@@ -13,7 +13,7 @@
     <PackageVersion Include="FsCheck" Version="3.3.3" />
     <PackageVersion Include="FsCheck.Xunit" Version="3.3.3" />
     <PackageVersion Include="Npgsql" Version="9.0.3" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.0.2" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.0.5" />
     <PackageVersion Include="KurrentDB.Client" Version="1.4.0" />
     <PackageVersion Include="AWSSDK.DynamoDBv2" Version="4.0.101.2" />
     <PackageVersion Include="AWSSDK.DynamoDBStreams" Version="4.0.100.4" />
@@ -29,6 +29,9 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="9.10.0" />
     <PackageVersion Include="bunit" Version="2.7.2" />
+    <!-- Remove the two direct test references once bUnit resolves Validation >= 10.0.16
+         (GHSA-rqwp-67g9-2w53) through Components.Forms. -->
+    <PackageVersion Include="Microsoft.Extensions.Validation" Version="10.0.16" />
     <!-- bUnit pulls AngleSharp 1.4.0 transitively, which carries CVE-2026-54570 (NU1902).
          Pin the patched 1.5.0 here and reference it directly in the two bUnit test projects;
          drop the pin and those references once bUnit's transitive AngleSharp reaches 1.5.0. -->

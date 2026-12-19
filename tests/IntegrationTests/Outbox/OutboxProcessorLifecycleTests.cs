@@ -5,12 +5,10 @@ using Xunit;
 
 namespace EventSourcingCqrs.IntegrationTests.Outbox;
 
-// What this pins: a hosted service's shutdown is re-entrant safe. The framework's disposal path
-// enters IHostedService.StopAsync more than once, and a second entry must no-op rather than throw.
-// OutboxProcessor.StopAsync tears down the LISTEN/NOTIFY listener by checking _listenerCts for null,
-// awaiting the cancel and the listener task, then disposing the field and nulling it. The check and
-// the act are separated by two awaits, so a second entry that arrives while the first is parked walks
-// past the null check and dereferences a field the first entry has already nulled.
+// A hosted service can be stopped more than once during disposal. The
+// processor used to manage separate cancellation fields for its listener,
+// so concurrent shutdown could leave a field null between awaits. Both
+// loops now use BackgroundService's cancellation token and shutdown path.
 //
 // A shutdown that throws is not cosmetic. It aborts the rest of the host's teardown, so the listener
 // connection and the batch transaction below it are left to the finalizer instead of being closed,

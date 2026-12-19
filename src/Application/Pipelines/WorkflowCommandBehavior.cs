@@ -15,7 +15,7 @@ public sealed class WorkflowCommandBehavior<TCommand>(IServiceProvider services,
         Guid? orderId = command is IOrderWorkflowCommand orderCommand ? orderCommand.OrderId : null;
         if (command is DispatchShipment dispatch)
         {
-            using var scope = services.CreateScope();
+            await using var scope = services.CreateAsyncScope();
             var shipment = await scope.ServiceProvider.GetRequiredService<IEventStoreRepository<Shipment>>()
                 .LoadAsync(dispatch.ShipmentId, ct) ?? throw new AggregateNotFoundException(dispatch.ShipmentId);
             orderId = shipment.OrderId;
@@ -26,7 +26,7 @@ public sealed class WorkflowCommandBehavior<TCommand>(IServiceProvider services,
             {
                 if (command is DispatchShipment or ScheduleShipment or AuthorizePayment)
                 {
-                    using var scope = services.CreateScope();
+                    await using var scope = services.CreateAsyncScope();
                     var order = await scope.ServiceProvider.GetRequiredService<IEventStoreRepository<Order>>()
                         .LoadAsync(orderId.Value, ct);
                     if (order?.Status == OrderStatus.Cancelled)

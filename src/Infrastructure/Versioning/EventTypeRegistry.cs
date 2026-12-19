@@ -77,6 +77,21 @@ public sealed class EventTypeRegistry
         return name;
     }
 
+    // Only the terminal CLR shape is registered. Labelling it with an older
+    // version would invite an upcaster to replace fields on the next read.
+    public string NameForAppend(EventEnvelope envelope, ICurrentEventSchemaVersions versions)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        ArgumentNullException.ThrowIfNull(versions);
+        var name = NameFor(envelope.Payload.GetType());
+        var current = versions.CurrentVersionFor(name);
+        if (envelope.EventVersion != current)
+            throw new ArgumentException(
+                $"A new {name} event requires schema version {current}, received {envelope.EventVersion}.",
+                nameof(envelope));
+        return name;
+    }
+
     public Type TypeFor(string typeName)
     {
         ArgumentException.ThrowIfNullOrEmpty(typeName);

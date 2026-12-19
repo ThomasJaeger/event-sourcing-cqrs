@@ -10,6 +10,22 @@ namespace EventSourcingCqrs.Application.Tests;
 public sealed class QueryBusTests
 {
     [Fact]
+    public async Task Dispatch_awaits_the_cleanup_of_an_async_only_scoped_handler()
+    {
+        var handler = new EchoHandler();
+        await using var services = new ServiceCollection()
+            .AddScoped<IQueryHandler<Echo, string>>(_ => handler)
+            .AddSingleton<IQueryContextAccessor, AsyncLocalQueryContextAccessor>()
+            .AddSingleton<ICurrentTenantAccessor, AsyncLocalCurrentTenantAccessor>()
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        var result = await new QueryBus(services).AskAsync(new Echo("hello"), default);
+
+        result.Should().Be("hello");
+        handler.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task AskAsync_dispatches_to_registered_handler_and_returns_result()
     {
         var handler = new EchoHandler();
@@ -134,8 +150,16 @@ public sealed class QueryBusTests
 
     private sealed record Echo(string Payload) : IQuery<string>;
 
-    private sealed class EchoHandler : IQueryHandler<Echo, string>
+    private sealed class EchoHandler : IQueryHandler<Echo, string>, IAsyncDisposable
     {
+        public bool Disposed { get; private set; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            Disposed = true;
+        }
+
         public CancellationToken ReceivedToken { get; private set; }
 
         public Task<string> HandleAsync(Echo query, CancellationToken ct)

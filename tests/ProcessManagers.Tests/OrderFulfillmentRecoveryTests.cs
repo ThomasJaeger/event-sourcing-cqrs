@@ -19,6 +19,72 @@ public sealed class OrderFulfillmentRecoveryTests
 {
     private static readonly DateTime Now = new(2026, 10, 5, 12, 0, 0, DateTimeKind.Utc);
 
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("amount")]
+    [InlineData("currency")]
+    public async Task Only_the_requested_authorization_can_advance_fulfillment(string mismatch)
+    {
+        var (h, order, auth) = await Start(1);
+        var unrelated = mismatch switch
+        {
+            "payment" => auth with { PaymentId = Guid.NewGuid() },
+            "amount" => auth with { Amount = new Money(1m, Currency.USD) },
+            _ => auth with { Amount = new Money(auth.Amount.Amount, Currency.EUR) }
+        };
+        Func<Task> receive = () => h.Receive(unrelated);
+        await receive.Should().ThrowAsync<InvalidOperationException>();
+        h.DelayQueue.Cancelled.Should().BeEmpty();
+        h.Dispatched.Should().ContainSingle().Which.Command.Should().BeOfType<AuthorizePayment>();
+        (await h.LoadPm(order.Id))!.State.Should().Be(OrderFulfillmentState.AwaitingPayment);
+
+        await h.Receive(auth);
+        (await h.LoadPm(order.Id))!.State.Should().Be(OrderFulfillmentState.AwaitingDispatch);
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 8)]
+    public async Task Reservations_bound_in_flight_work_and_serialize_lines_for_one_sku(
+        bool sameSku, int expectedInFlight)
+    {
+        var (h, order, auth) = await Start(40, sameSku);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Bus.OnDispatch = command => command is ReserveInventory ? release.Task : Task.CompletedTask;
+
+        // The harness's loads and lookups complete synchronously. The first
+        // unfinished dispatch holds the batch open without relying on a timer.
+        var pending = h.Receive(auth);
+        var inFlight = h.Dispatched.Count(d => d.Command is ReserveInventory);
+        release.SetResult();
+        await pending;
+
+        inFlight.Should().Be(expectedInFlight);
+        h.Dispatched.Where(d => d.Command is ReserveInventory)
+            .Select(d => d.IdempotencyKey).Distinct().Should().HaveCount(40);
+        (await h.LoadPm(order.Id))!.State.Should().Be(OrderFulfillmentState.AwaitingDispatch);
+    }
+
+    [Fact]
+    public async Task An_inventory_write_conflict_retries_without_cancelling_the_order()
+    {
+        var (h, order, auth) = await Start(1);
+        h.Bus.OutcomeFor = command => command is ReserveInventory reserve
+            ? CommandOutcome.Failed(new ConcurrencyException(
+                StreamId.ForAggregate<Inventory>(WellKnownTenants.Default, reserve.InventoryId), 1))
+            : CommandOutcome.Success();
+        Func<Task> deliver = () => h.Receive(auth);
+        await deliver.Should().ThrowAsync<ConcurrencyException>();
+        h.Dispatched.Should().NotContain(d => d.Command is CancelOrder || d.Command is VoidPayment);
+        (await h.LoadPm(order.Id))!.Reservations.Should().BeEmpty();
+
+        h.Bus.OutcomeFor = _ => CommandOutcome.Success();
+        await deliver();
+        (await h.LoadPm(order.Id))!.State.Should().Be(OrderFulfillmentState.AwaitingDispatch);
+        h.Dispatched.Where(d => d.Command is ReserveInventory)
+            .Select(d => d.IdempotencyKey).Distinct().Should().ContainSingle();
+    }
+
     [Fact]
     public async Task Retrying_failed_compensation_never_creates_an_untracked_reservation()
     {
@@ -166,13 +232,14 @@ public sealed class OrderFulfillmentRecoveryTests
         h.Dispatched.Should().NotContain(dispatch => dispatch.Command is MarkOrderCompleted);
     }
 
-    private static async Task<(OrderFulfillmentTestHarness Harness, Order Order, PaymentAuthorized Auth)> Start(int lineCount)
+    private static async Task<(OrderFulfillmentTestHarness Harness, Order Order, PaymentAuthorized Auth)> Start(
+        int lineCount, bool sameSku = false)
     {
         var h = new OrderFulfillmentTestHarness();
         var order = Order.Draft(Guid.NewGuid(), Guid.NewGuid(), Now, "web");
         for (var i = 0; i < lineCount; i++)
         {
-            var sku = $"sku-{i}";
+            var sku = sameSku ? "repeated" : $"sku-{i}";
             order.AddLine(Guid.NewGuid(), sku, 1, new Money(10m, Currency.USD), Now);
             h.MapSku(sku, Guid.NewGuid());
         }

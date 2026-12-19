@@ -4,5 +4,7 @@
        delegate to Upcaster's internal UpcastUntyped, so Versioning is a friend assembly. -->
   <ItemGroup>
     <InternalsVisibleTo Include="Versioning" />
+    <!-- The aggregate repository acknowledges a pending batch only after append. -->
+    <InternalsVisibleTo Include="Application" />
   </ItemGroup>
 </Project>

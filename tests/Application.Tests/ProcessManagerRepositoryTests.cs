@@ -63,6 +63,27 @@ public class ProcessManagerRepositoryTests
     }
 
     [Fact]
+    public async Task Save_acknowledges_only_the_transitions_in_its_own_append()
+    {
+        var pm = new TestPm(Stream);
+        pm.Start("first");
+        var pending = pm.GetUncommittedEvents();
+        var store = new TestKit.RecordingEventStore(new InMemoryEventStore())
+        {
+            AfterAppend = () => pm.Advance("second")
+        };
+        var repo = NewRepository(store);
+
+        await repo.SaveAsync(pm, default);
+
+        pm.GetUncommittedEvents().Should().ContainSingle().Which.Should().Be(new Advanced("second"));
+        pending.Should().ContainSingle().Which.Should().Be(new Started("first"));
+        store.AfterAppend = null;
+        await repo.SaveAsync(pm, default);
+        (await repo.LoadAsync(Stream, Factory, default))!.State.Should().Be("second");
+    }
+
+    [Fact]
     public async Task SaveAsync_clears_the_uncommitted_buffer()
     {
         var store = new InMemoryEventStore();

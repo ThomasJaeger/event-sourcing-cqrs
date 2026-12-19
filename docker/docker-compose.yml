@@ -13,7 +13,7 @@ services:
     image: postgres:16.6-alpine
     container_name: esrcq-postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: esrcq
       POSTGRES_PASSWORD: esrcq
@@ -30,7 +30,7 @@ services:
     image: mcr.microsoft.com/mssql/server:2019-latest
     container_name: esrcq-sqlserver
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "Esrcq_Dev_Password1"
@@ -51,7 +51,7 @@ services:
     image: kurrentplatform/kurrentdb:26.0.2
     container_name: esrcq-kurrentdb
     ports:
-      - "2113:2113"
+      - "127.0.0.1:2113:2113"
     environment:
       KURRENTDB_INSECURE: "true"
       KURRENTDB_NODE_PORT: "2113"
@@ -66,10 +66,10 @@ services:
       start_period: 30s
 
   localstack:
-    image: localstack/localstack:4.14.0
+    image: ${ESRCQ_LOCALSTACK_IMAGE:-localstack/localstack:4.14.0}
     container_name: esrcq-localstack
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     environment:
       SERVICES: dynamodb
       DEBUG: "0"

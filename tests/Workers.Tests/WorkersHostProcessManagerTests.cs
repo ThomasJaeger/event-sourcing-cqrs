@@ -1,4 +1,10 @@
+using EventSourcingCqrs.Application.Commands.Fulfillment;
+using EventSourcingCqrs.Application.Commands.Sales;
+using EventSourcingCqrs.Application.Queries.Fulfillment;
+using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
+using EventSourcingCqrs.Domain.Billing;
+using EventSourcingCqrs.Domain.Billing.Events;
 using EventSourcingCqrs.Domain.Fulfillment;
 using EventSourcingCqrs.Domain.Fulfillment.Events;
 using EventSourcingCqrs.Domain.Sales;
@@ -33,6 +39,94 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
     public WorkersHostProcessManagerTests(PostgresFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public async Task A_retried_ten_line_order_reserves_and_releases_each_line_once_on_one_inventory_stream()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        using var host = WorkersHostFactory.Build(EventStoreProvider.Postgres, connStr, connStr);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = deadline.Token;
+        await host.StartAsync(ct);
+        try
+        {
+            var commands = host.Services.GetRequiredService<ICommandBus>();
+            var queries = host.Services.GetRequiredService<IQueryBus>();
+            var store = host.Services.GetRequiredService<IEventStore>();
+            var actor = Guid.NewGuid();
+            var tenant = WellKnownTenants.Default;
+            var orderId = Guid.NewGuid();
+            var inventoryId = Guid.NewGuid();
+            const string sku = "NOTEBOOK";
+            var lines = Enumerable.Range(0, 10).Select(_ => Guid.NewGuid()).ToArray();
+
+            Task Send(ICommand command, string key)
+                => commands.SendAsync(command, actor, [Role.Admin], tenant, key, ct);
+            Task<IReadOnlyList<EventEnvelope>> History<T>(Guid id) where T : AggregateRoot
+                => store.ReadStreamAsync(StreamId.ForAggregate<T>(tenant, id), 0, ct);
+            Task<OrderFulfillmentProcessManager?> Workflow()
+                => LoadPmAsync<OrderFulfillmentProcessManager>(
+                    host, StreamPrefixes.OrderFulfillmentPm, orderId, sid => new(sid), ct);
+            async Task ExpectInventory(int reserved)
+            {
+                var row = await PollAsync(
+                    () => queries.AskAsync(new GetInventoryDashboardBySku(sku), actor, [Role.Admin], tenant, ct),
+                    item => item.OnHandQuantity == 25 && item.ReservedQuantity == reserved, ct);
+                row.Should().NotBeNull($"the dashboard should show 25 on hand and {reserved} reserved");
+            }
+
+            await Send(new CreateInventory(inventoryId, sku), "create");
+            var stock = new AdjustInventory(inventoryId, 20, "Opening stock");
+            await Send(stock, "stock-東京");
+            await Send(stock, "stock-東京");
+            await Send(new AdjustInventory(inventoryId, 5, "Resupply"), "stock-京都");
+            await ExpectInventory(0);
+
+            await Send(new DraftOrder(orderId, actor), "draft");
+            foreach (var lineId in lines)
+            {
+                var add = new AddOrderLine(orderId, lineId, sku, 1, new Money(1.15m, Currency.USD));
+                await Send(add, lineId.ToString("N"));
+                await Send(add, lineId.ToString("N"));
+            }
+            await Send(new SetOrderShippingAddress(orderId, Address()), "address");
+            await Send(new PlaceOrder(orderId), "place");
+            await Send(new PlaceOrder(orderId), "place");
+
+            var placed = await PollAsync(Workflow, pm => pm.State == OrderFulfillmentState.AwaitingDispatch, ct);
+            placed.Should().NotBeNull();
+            await ExpectInventory(lines.Length);
+            var detail = new GetOrderDetail(orderId);
+            var visible = await PollAsync(
+                () => queries.AskAsync(detail, actor, [Role.Admin], tenant, ct),
+                view => view.Timeline.Any(row => row.EventType == nameof(ShipmentScheduled)), ct);
+            visible.Should().NotBeNull();
+            var otherTenant = TenantId.From(Guid.NewGuid());
+            (await queries.AskAsync(detail, actor, [Role.Admin], otherTenant, ct)).Should().BeNull();
+
+            var shipment = await History<Shipment>(placed!.ShipmentId);
+            shipment.Select(e => e.Payload).OfType<ShipmentScheduled>().Should().ContainSingle()
+                .Which.Lines.Select(line => line.LineId).Should().BeEquivalentTo(lines);
+
+            var cancellation = new CancelOrder(orderId, "Cancel before dispatch", actor);
+            await Send(cancellation, "cancel");
+            await Send(cancellation, "cancel");
+            (await PollAsync(Workflow, pm => pm.State == OrderFulfillmentState.Cancelled, ct)).Should().NotBeNull();
+            await ExpectInventory(0);
+
+            var inventory = (await History<Inventory>(inventoryId)).Select(e => e.Payload).ToList();
+            inventory.OfType<InventoryReserved>().Select(e => e.LineId).Should().BeEquivalentTo(lines);
+            inventory.OfType<InventoryReleased>().Select(e => e.LineId).Should().BeEquivalentTo(lines);
+            var payment = (await History<Payment>(placed.PaymentId)).Select(e => e.Payload).ToList();
+            payment.OfType<PaymentAuthorized>().Should().ContainSingle().Which.Amount.Amount.Should().Be(11.50m);
+            payment.OfType<PaymentVoided>().Should().ContainSingle();
+            (await History<Order>(orderId)).Count(e => e.Payload is OrderCancelled).Should().Be(1);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task OrderFulfillment_PM_compensates_an_uninventoried_order_to_cancelled()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();
@@ -50,14 +144,14 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
             // No inventory exists for SKU-1, so the OF PM authorizes payment, fails
             // to reserve, then voids and cancels end-to-end through the real
             // dispatcher routing and command pipeline.
-            var eventStore = host.Services.GetRequiredService<IEventStore>();
-            await eventStore.AppendAsync(stream, 0,
+            var seed = new HostEventSeed(host.Services, now, "integration-test");
+            await seed.AppendAsync(stream,
             [
-                Envelope(stream, 1, new OrderDrafted(orderId, customerId, now, "web"), now),
-                Envelope(stream, 2, new OrderLineAdded(orderId, lineId, "SKU-1", 2, new Money(10m, Currency.USD), now), now),
-                Envelope(stream, 3, new ShippingAddressSet(orderId, Address(), now), now),
-                Envelope(stream, 4, new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now), now),
-            ], cts.Token);
+                new OrderDrafted(orderId, customerId, now, "web"),
+                new OrderLineAdded(orderId, lineId, "SKU-1", 2, new Money(10m, Currency.USD), now),
+                new ShippingAddressSet(orderId, Address(), now),
+                new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now),
+            ], ct: cts.Token);
 
             var pm = await PollAsync(
                 () => LoadPmAsync<OrderFulfillmentProcessManager>(
@@ -91,12 +185,12 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
 
             // No SKU-to-inventory mapping exists, so the Return PM loads the
             // shipment, fails the lookup, and goes Stuck end-to-end.
-            var eventStore = host.Services.GetRequiredService<IEventStore>();
-            await eventStore.AppendAsync(stream, 0,
+            var seed = new HostEventSeed(host.Services, now, "integration-test");
+            await seed.AppendAsync(stream,
             [
-                Envelope(stream, 1, new ShipmentScheduled(shipmentId, orderId, Address(), lines, now), now),
-                Envelope(stream, 2, new ShipmentReturned(shipmentId, "Customer return", now), now),
-            ], cts.Token);
+                new ShipmentScheduled(shipmentId, orderId, Address(), lines, now),
+                new ShipmentReturned(shipmentId, "Customer return", now),
+            ], ct: cts.Token);
 
             var pm = await PollAsync(
                 () => LoadPmAsync<ReturnProcessManager>(
@@ -138,17 +232,15 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
             // The same uninventoried-SKU arc, seeded under one chosen correlation id so the PM's
             // metadata has something to be asserted against. OrderPlaced is held so its EventId can
             // be compared to the causation the PM's first event should carry.
-            var orderPlaced = Envelope(
-                stream, 4, new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now), now, correlationId);
-
             var eventStore = host.Services.GetRequiredService<IEventStore>();
-            await eventStore.AppendAsync(stream, 0,
+            var seed = new HostEventSeed(host.Services, now, "integration-test");
+            var orderPlaced = await seed.AppendAsync(stream,
             [
-                Envelope(stream, 1, new OrderDrafted(orderId, customerId, now, "web"), now, correlationId),
-                Envelope(stream, 2, new OrderLineAdded(orderId, lineId, "SKU-1", 2, new Money(10m, Currency.USD), now), now, correlationId),
-                Envelope(stream, 3, new ShippingAddressSet(orderId, Address(), now), now, correlationId),
-                orderPlaced,
-            ], cts.Token);
+                new OrderDrafted(orderId, customerId, now, "web"),
+                new OrderLineAdded(orderId, lineId, "SKU-1", 2, new Money(10m, Currency.USD), now),
+                new ShippingAddressSet(orderId, Address(), now),
+                new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now),
+            ], correlationId: correlationId, ct: cts.Token);
 
             await PollAsync(
                 () => LoadPmAsync<OrderFulfillmentProcessManager>(
@@ -197,7 +289,7 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
         IHost host, string prefix, Guid orderId, Func<StreamId, TPm> factory, CancellationToken ct)
         where TPm : ProcessManager
     {
-        using var scope = host.Services.CreateScope();
+        await using var scope = host.Services.CreateAsyncScope();
         var repo = scope.ServiceProvider.GetRequiredService<IProcessManagerRepository<TPm>>();
         return await repo.LoadAsync(StreamId.ForProcessManager(prefix, WellKnownTenants.Default, orderId), factory, ct);
     }
@@ -218,30 +310,4 @@ public class WorkersHostProcessManagerTests : IClassFixture<PostgresFixture>
     }
 
     private static Address Address() => new("1 Main St", "Smalltown", "12345", "US");
-
-    // correlationId is optional: the arc tests do not care what it is, and the metadata test
-    // supplies one so the PM's events have a workflow identity to be asserted against.
-    private static EventEnvelope Envelope(
-        StreamId streamId, int version, IDomainEvent payload, DateTime now, Guid? correlationId = null)
-    {
-        var eventId = Guid.NewGuid();
-        var metadata = new EventMetadata(
-            EventId: eventId,
-            CorrelationId: correlationId ?? Guid.NewGuid(),
-            CausationId: Guid.NewGuid(),
-            ActorId: Guid.Empty,
-            Source: "integration-test",
-            OccurredUtc: now,
-            Tenant: WellKnownTenants.Default);
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: version,
-            EventId: eventId,
-            EventType: payload.GetType().Name,
-            EventVersion: 1,
-            Payload: payload,
-            Metadata: metadata,
-            OccurredUtc: now,
-            GlobalPosition: 0);
-    }
 }

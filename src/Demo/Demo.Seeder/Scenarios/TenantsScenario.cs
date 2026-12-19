@@ -34,10 +34,8 @@ namespace EventSourcingCqrs.Demo.Seeder.Scenarios;
 // the same SKU string and each gets its own inventory aggregate behind it, which is the case the
 // composite key exists to allow.
 //
-// The waits are unchanged in mechanism because checkpoints are global. The checkpoint table is
-// keyed on the projection name alone and carries no tenant column, which ADR 0039 records as
-// correct: lag is a property of the projection worker rather than of a tenant. So a projection
-// advances on either tenant's events and one wait covers both legs.
+// The projections share a checkpoint. Each leg must see its own customer and
+// scheduled shipment before it can demonstrate isolation.
 public static class TenantsScenario
 {
     // A fixed second tenant, so repeated runs accumulate under one tenant rather than inventing a
@@ -58,9 +56,6 @@ public static class TenantsScenario
     private static readonly Address ShippingAddress =
         new("500 Terry Francine Street", "South San Francisco", "94080", "US");
 
-    private static readonly TimeSpan WaitBudget = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan WaitPollInterval = TimeSpan.FromMilliseconds(250);
-
     public static async Task RunAsync(SeederContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -80,8 +75,8 @@ public static class TenantsScenario
         Console.WriteLine($"  both tenants will use order id {sharedOrderId}.");
         Console.WriteLine($"  both will stock the SKU {SharedSku}, each behind its own inventory.");
         Console.WriteLine(
-            $"  every wait is bounded at {WaitBudget.TotalSeconds:N0}s and polls every " +
-            $"{WaitPollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
+            $"  every wait is bounded at {ScenarioWait.Budget.TotalSeconds:N0}s and polls every " +
+            $"{ScenarioWait.PollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
 
         Console.WriteLine();
         Console.WriteLine("  1. Stocking the same SKU under each tenant.");
@@ -112,10 +107,7 @@ public static class TenantsScenario
             }
         }
 
-        // InventoryAdjusted is the last inventory event either branch writes under either tenant, so
-        // the dashboard is the projection that can reach the feed head. The SKU lookup handles only
-        // InventoryCreated and stops short of it; the dashboard reaching the head settles it too.
-        await WaitAsync(context, "the stocked inventory under both tenants", [typeof(InventoryAdjusted)], ct);
+        await ScenarioWait.ForInventoryAsync(context, ct);
 
         Console.WriteLine();
         Console.WriteLine("  2. Placing an order under each tenant, on the same order id.");
@@ -135,12 +127,6 @@ public static class TenantsScenario
 
         Console.WriteLine("     the same id was accepted twice because the stream carries the tenant.");
 
-        // The process manager runs each order to a scheduled shipment. ShipmentScheduled is the last
-        // event of that chain a projection observes, and the two projections that handle it both
-        // reach the feed head. The scenario stops there rather than dispatching and delivering,
-        // because what it demonstrates is isolation and not the rest of the lifecycle.
-        await WaitAsync(context, "both placed orders and their fulfillment", [typeof(ShipmentScheduled)], ct);
-
         await ReadBackUnderEachTenantAsync(context, legs, sharedOrderId, ct);
     }
 
@@ -153,10 +139,10 @@ public static class TenantsScenario
         Console.WriteLine("  3. Reading the same order id back under each tenant.");
         foreach (var leg in legs)
         {
-            var view = await context.Queries.AskAsync(
-                new GetOrderDetail(sharedOrderId), leg.ActorId, AdminOnly, leg.Tenant, ct)
-                ?? throw new InvalidOperationException(
-                    $"{leg.Label} sees no order {sharedOrderId}, which this scenario just placed for it.");
+            var view = await ScenarioWait.ForOrderAsync(
+                sharedOrderId, leg.CustomerId, nameof(ShipmentScheduled),
+                token => context.Queries.AskAsync(
+                    new GetOrderDetail(sharedOrderId), leg.ActorId, AdminOnly, leg.Tenant, token), ct);
 
             var other = legs.Single(l => l.Tenant != leg.Tenant);
             Console.WriteLine($"     {leg.Label} asked for order {sharedOrderId} and sees:");
@@ -191,26 +177,6 @@ public static class TenantsScenario
         // The tenant-carrying overload, which is also the authenticated one. The idempotency key is
         // null, which behaves exactly as the bare path does.
         => context.Commands.SendAsync(command, leg.ActorId, AdminOnly, leg.Tenant, null, ct);
-
-    private static async Task WaitAsync(
-        SeederContext context, string label, Type[] eventTypes, CancellationToken ct)
-    {
-        Console.WriteLine($"     waiting on the projections that handle {label}.");
-        try
-        {
-            var names = await context.Waiter.WaitForCatchUpAsync(
-                eventTypes, WaitBudget, WaitPollInterval, ct);
-            Console.WriteLine($"     caught up: {string.Join(", ", names)}.");
-        }
-        catch (TimeoutException ex)
-        {
-            Console.Error.WriteLine(
-                $"     the wait on {label} ended on its bound of {WaitBudget.TotalSeconds:N0}s " +
-                "rather than on catch up. Nothing below this line ran.");
-            Console.Error.WriteLine($"     {ex.Message}");
-            throw;
-        }
-    }
 
     // One tenant's side of the run. The actor, customer, line and inventory ids are minted per leg
     // per run, so the only thing the two legs share is the order id and the SKU, which is what the

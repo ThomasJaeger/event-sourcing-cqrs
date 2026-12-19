@@ -43,7 +43,7 @@ public sealed class InProcessMessageDispatcher : IMessageDispatcher
         // A DI scope per message so scoped consumers resolve. A handler that throws
         // propagates so the OutboxProcessor retries the whole message; idempotent
         // projections and keyed PM dispatches make the retry safe.
-        using var scope = _services.CreateScope();
+        await using var scope = _services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
 
         // The projection write path and the process-manager loop both read the current

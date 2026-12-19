@@ -30,9 +30,7 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 // present rows.
 public sealed class DelayQueueProcessor : BackgroundService
 {
-    private static readonly TimeSpan ExceptionBackoff = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan ListenerReconnectDelay = TimeSpan.FromSeconds(1);
-
+    private readonly PostgresNotificationListener _listener;
     private readonly INpgsqlConnectionFactory _factory;
     private readonly CommandTypeRegistry _registry;
     private readonly JsonSerializerOptions _jsonOptions;
@@ -40,12 +38,6 @@ public sealed class DelayQueueProcessor : BackgroundService
     private readonly DelayQueueRetryPolicy _retryPolicy;
     private readonly DelayQueueProcessorOptions _options;
     private readonly ILogger<DelayQueueProcessor> _logger;
-
-    private TaskCompletionSource<bool> _notification =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private CancellationTokenSource? _listenerCts;
-    private NpgsqlConnection? _listenerConnection;
-    private Task? _listenerTask;
 
     public DelayQueueProcessor(
         INpgsqlConnectionFactory factory,
@@ -70,141 +62,18 @@ public sealed class DelayQueueProcessor : BackgroundService
         _retryPolicy = retryPolicy;
         _options = options.Value;
         _logger = logger;
+        _listener = new PostgresNotificationListener(factory, _options.NotificationChannelName,
+            _options.IdlePollInterval, _options.TimeProvider, logger);
     }
 
     public override async Task StartAsync(CancellationToken ct)
     {
-        _listenerCts = new CancellationTokenSource();
-        await OpenListenerAsync(ct);
-        _listenerTask = Task.Run(() => ListenAsync(_listenerCts.Token));
         await base.StartAsync(ct);
+        await _listener.Ready.WaitAsync(ct);
     }
 
-    public override async Task StopAsync(CancellationToken ct)
-    {
-        if (_listenerCts is not null)
-        {
-            await _listenerCts.CancelAsync();
-            if (_listenerTask is not null)
-            {
-                try { await _listenerTask; }
-                catch (OperationCanceledException) { }
-            }
-            _listenerCts.Dispose();
-            _listenerCts = null;
-            _listenerTask = null;
-        }
-        await DisposeListenerConnectionAsync();
-        await base.StopAsync(ct);
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                var tcs = Volatile.Read(ref _notification);
-                var processed = await ProcessBatchAsync(ct);
-                if (processed == 0)
-                {
-                    await Task.WhenAny(
-                        tcs.Task,
-                        Task.Delay(_options.IdlePollInterval, _options.TimeProvider, ct));
-                    Volatile.Write(
-                        ref _notification,
-                        new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Delay-queue batch failed; backing off");
-                try
-                {
-                    await Task.Delay(ExceptionBackoff, _options.TimeProvider, ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    return;
-                }
-            }
-        }
-    }
-
-    private async Task OpenListenerAsync(CancellationToken ct)
-    {
-        var connection = await _factory.OpenConnectionAsync(ct);
-        connection.Notification += OnNotification;
-        await using (var listenCmd = connection.CreateCommand())
-        {
-            listenCmd.CommandText = $"LISTEN {QuoteIdentifier(_options.NotificationChannelName)}";
-            await listenCmd.ExecuteNonQueryAsync(ct);
-        }
-        _listenerConnection = connection;
-    }
-
-    private async Task DisposeListenerConnectionAsync()
-    {
-        if (_listenerConnection is null)
-        {
-            return;
-        }
-        _listenerConnection.Notification -= OnNotification;
-        try { await _listenerConnection.DisposeAsync(); }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Delay-queue listener connection dispose failed");
-        }
-        _listenerConnection = null;
-    }
-
-    private void OnNotification(object? sender, NpgsqlNotificationEventArgs e)
-        => Volatile.Read(ref _notification).TrySetResult(true);
-
-    private async Task ListenAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                await _listenerConnection!.WaitAsync(ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(
-                    ex, "Delay-queue listener connection dropped; reconnecting in {Delay}",
-                    ListenerReconnectDelay);
-                await DisposeListenerConnectionAsync();
-                try
-                {
-                    await Task.Delay(ListenerReconnectDelay, ct);
-                    await OpenListenerAsync(ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception reconnectEx)
-                {
-                    _logger.LogError(
-                        reconnectEx, "Delay-queue listener reconnect failed; will retry");
-                    try { await Task.Delay(ListenerReconnectDelay, ct); }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-                }
-            }
-        }
-    }
-
-    private static string QuoteIdentifier(string identifier)
-        => $"\"{identifier.Replace("\"", "\"\"")}\"";
+    protected override Task ExecuteAsync(CancellationToken ct)
+        => _listener.RunAsync(ProcessBatchAsync, ct);
 
     // Public so tests and tooling can drive a single batch outside the loop.
     // Drains up to BatchSize due rows in one transaction; returns the count

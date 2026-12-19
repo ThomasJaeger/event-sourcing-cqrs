@@ -24,8 +24,12 @@ internal static class PostgresEventStoreTestKit
         => new ProcessManagerEventTypeRegistry()
             .Register<TestPmPayload>();
 
-    public static StreamId NewStreamId()
-        => StreamId.Parse($"test:{Guid.NewGuid():N}");
+    public static StreamId NewStreamId() => NewStreamId(WellKnownTenants.Default);
+
+    public static StreamId NewStreamId(TenantId tenant)
+        => tenant == WellKnownTenants.Default
+            ? StreamId.Parse($"test:{Guid.NewGuid():N}")
+            : StreamId.Parse($"test:{tenant.Value:N}:{Guid.NewGuid():N}");
 
     // A pm- prefixed stream, the form AppendProcessManagerEventsAsync requires and
     // the aggregate feeds exclude (ADR 0013). The correlation trace reads both

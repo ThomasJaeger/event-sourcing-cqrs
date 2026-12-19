@@ -1,4 +1,5 @@
 using EventSourcingCqrs.Domain.Abstractions;
+using EventSourcingCqrs.Domain.Access;
 using EventSourcingCqrs.Domain.Billing;
 using EventSourcingCqrs.Domain.Fulfillment;
 using EventSourcingCqrs.Domain.Sales;
@@ -14,12 +15,91 @@ public sealed class CommandInputTests
     private static readonly Address Destination = new("1 Main", "City", "12345", "US");
 
     [Theory]
+    [InlineData("draft")]
+    [InlineData("customer")]
+    [InlineData("order-line")]
+    [InlineData("inventory")]
+    [InlineData("reservation-order")]
+    [InlineData("reservation-line")]
+    [InlineData("payment")]
+    [InlineData("payment-order")]
+    [InlineData("shipment")]
+    [InlineData("shipment-order")]
+    public void Missing_identifiers_cannot_be_recorded_as_the_same_empty_guid(string missing)
+    {
+        var id = Guid.NewGuid();
+        var price = new Money(1, Currency.USD);
+        var inventory = Inventory.Create(Guid.NewGuid(), "sku", Now);
+        inventory.Adjust(1, "stock", Now);
+        Action command = missing switch
+        {
+            "draft" => () => Order.Draft(Guid.Empty, id, Now, "web"),
+            "customer" => () => Order.Draft(id, Guid.Empty, Now, "web"),
+            "order-line" => () => Draft().AddLine(Guid.Empty, "sku", 1, price, Now),
+            "inventory" => () => Inventory.Create(Guid.Empty, "sku", Now),
+            "reservation-order" => () => inventory.Reserve(Guid.Empty, id, 1, Now),
+            "reservation-line" => () => inventory.Reserve(id, Guid.Empty, 1, Now),
+            "payment" => () => Payment.Authorize(Guid.Empty, id, price, "card", Now),
+            "payment-order" => () => Payment.Authorize(id, Guid.Empty, price, "card", Now),
+            "shipment" => () => Shipment.Schedule(Guid.Empty, id, Destination,
+                [new ShipmentLine(id, Guid.NewGuid(), "sku", 1)], Now),
+            _ => () => Shipment.Schedule(id, Guid.Empty, Destination,
+                [new ShipmentLine(Guid.Empty, Guid.NewGuid(), "sku", 1)], Now)
+        };
+        command.Should().Throw<DomainException>();
+    }
+
+    [Theory]
+    [InlineData("order")]
+    [InlineData("inventory")]
+    [InlineData("shipment")]
+    [InlineData("payment")]
+    [InlineData("roles")]
+    public void A_pristine_rehydration_instance_cannot_emit_changes(string aggregate)
+    {
+        Action change = aggregate switch
+        {
+            "order" => () => new Order().Cancel("reason", Guid.NewGuid(), Now),
+            "inventory" => () => new Inventory().Adjust(1, "stock", Now),
+            "shipment" => () => new Shipment().Dispatch("tracking", Now),
+            "payment" => () => new Payment().Capture(Now),
+            _ => () => new UserRoles().Assign(Role.Admin)
+        };
+        change.Should().Throw<DomainException>();
+    }
+
+    [Fact]
+    public void Read_only_collections_cannot_be_cast_back_to_writable_aggregate_state()
+    {
+        var order = Draft();
+        var inventory = Inventory.Create(Guid.NewGuid(), "sku", Now);
+        var shipment = Shipment.Schedule(Guid.NewGuid(), order.Id, Destination,
+            [new ShipmentLine(order.Id, Guid.NewGuid(), "sku", 1)], Now);
+        var roles = UserRoles.Create(Guid.NewGuid(), Role.Customer);
+        AssertReadOnly(order.Lines);
+        AssertReadOnly(shipment.Lines);
+        AssertReadOnly(inventory.Reservations);
+        AssertReadOnly(roles.Roles);
+
+        static void AssertReadOnly<T>(IReadOnlyCollection<T> view)
+            => (view is ICollection<T> { IsReadOnly: false }).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Invalid_unicode_cannot_be_silently_replaced_in_the_event_log()
+    {
+        Action create = () => Inventory.Create(Guid.NewGuid(), "sku-\uD800", Now);
+        create.Should().Throw<DomainException>();
+    }
+
+    [Theory]
     [InlineData("null")]
     [InlineData("currency")]
     [InlineData("negative")]
     [InlineData("other-currency")]
     [InlineData("oversized")]
     [InlineData("rounded-overflow")]
+    [InlineData("precision")]
     public void Order_rejects_invalid_prices_before_recording_lines(string invalid)
     {
         var price = invalid switch
@@ -29,6 +109,7 @@ public sealed class CommandInputTests
             "negative" => new Money(-1m, Currency.USD),
             "other-currency" => new Money(1m, Currency.EUR),
             "oversized" => new Money(decimal.MaxValue, Currency.USD),
+            "precision" => new Money(1.23456m, Currency.USD),
             _ => new Money(99_999_999_999_999.9999m, Currency.USD)
         };
         var order = Draft();

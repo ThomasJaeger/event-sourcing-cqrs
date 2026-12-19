@@ -1,9 +1,9 @@
-using System.Text.Json;
 using EventSourcingCqrs.Application.Commands.Fulfillment;
 using EventSourcingCqrs.Application.Commands.Sales;
 using EventSourcingCqrs.Application.Queries.Fulfillment;
 using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Fulfillment.Events;
+using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Domain.SharedKernel;
 
@@ -35,12 +35,8 @@ namespace EventSourcingCqrs.Demo.Seeder.Scenarios;
 // The ids the process manager mints, the payment and the shipment, are read back out of the
 // order's timeline. Guessing them is not possible and no read model maps an order to its shipment.
 //
-// Why each wait names one event type rather than the set written. A projection checkpoints only on
-// events it handles, and the waiter compares every derived projection against the head of the feed.
-// Name a type whose projections do not handle the last event written and one of them stops short
-// of that head, and the wait can only end on its bound. So each wait names the last event of its
-// leg that a projection observes. The outbox drains in insertion order and runs every handler for a
-// message before moving on, so a projection reaching the head also settles every earlier event.
+// A checkpoint can reach OrderPlaced before fulfillment has written a shipment.
+// Read the order's own timeline to confirm each asynchronous outcome.
 public static class CleanOrderScenario
 {
     // The shared catalogue. Inventory id is fixed beside the SKU because the two are one to one for
@@ -57,16 +53,6 @@ public static class CleanOrderScenario
     private static readonly Address ShippingAddress =
         new("500 Terry Francine Street", "South San Francisco", "94080", "US");
 
-    // Unchanged from the run that proved them. The outbox wakes on a notification and falls back to
-    // a 500ms idle poll, so a leg is a small number of drains and lands in low single-digit seconds.
-    // Thirty seconds leaves room for a cold pool and a first-call JIT without leaving a stopped
-    // Workers host looking like a slow one.
-    private static readonly TimeSpan WaitBudget = TimeSpan.FromSeconds(30);
-
-    // Half the outbox's idle fallback, so the waiter samples at least twice per worst-case drain
-    // cycle. Each poll is one checkpoint read per derived projection plus one head read.
-    private static readonly TimeSpan WaitPollInterval = TimeSpan.FromMilliseconds(250);
-
     public static async Task RunAsync(SeederContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -77,10 +63,10 @@ public static class CleanOrderScenario
         Console.WriteLine("== Clean order: one order from draft through to completion ==");
         Console.WriteLine($"  this run's order {run.OrderId} for a fresh customer {run.CustomerId}.");
         Console.WriteLine(
-            $"  every wait is bounded at {WaitBudget.TotalSeconds:N0}s and polls every " +
-            $"{WaitPollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
+            $"  every wait is bounded at {ScenarioWait.Budget.TotalSeconds:N0}s and polls every " +
+            $"{ScenarioWait.PollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
 
-        await StockTheCatalogueAsync(context, run, ct);
+        await StockTheCatalogueAsync(context, ct);
         await PlaceTheOrderAsync(context, run, ct);
         var shipmentId = await ReadShipmentIdFromTheTimelineAsync(context, run, ct);
         await CarryTheShipmentAsync(context, run, shipmentId, ct);
@@ -92,8 +78,7 @@ public static class CleanOrderScenario
     // process manager resolves each line's SKU through a projection-private lookup that the
     // InventoryCreated events feed. An order placed before that lookup catches up reserves nothing
     // and compensates, which is the other scenario rather than this one.
-    private static async Task StockTheCatalogueAsync(
-        SeederContext context, RunIdentifiers run, CancellationToken ct)
+    private static async Task StockTheCatalogueAsync(SeederContext context, CancellationToken ct)
     {
         Console.WriteLine();
         Console.WriteLine("  1. Stocking the catalogue.");
@@ -120,11 +105,7 @@ public static class CleanOrderScenario
             }
         }
 
-        // InventoryAdjusted is the last inventory event either branch writes, so the dashboard is
-        // the projection that can reach the feed head. The SKU lookup handles only InventoryCreated
-        // and stops short of it, which is why it is not named here even though it is the lookup the
-        // order depends on. The dashboard reaching the head settles the lookup's earlier events too.
-        await WaitAsync(context, "the stocked inventory", [typeof(InventoryAdjusted)], ct);
+        await ScenarioWait.ForInventoryAsync(context, ct);
     }
 
     // Demonstrates the Sales write path and the invariants guarding it: lines and a shipping address
@@ -150,10 +131,6 @@ public static class CleanOrderScenario
             new SetOrderShippingAddress(run.OrderId, ShippingAddress), ct);
         await context.Commands.SendAsync(new PlaceOrder(run.OrderId), ct);
         Console.WriteLine("     order placed. The fulfillment process manager takes it from here.");
-
-        // The process manager authorizes payment, reserves every line, and asks for a shipment. The
-        // shipment being scheduled is the last event of that chain a projection observes.
-        await WaitAsync(context, "the placed order and its fulfillment", [typeof(ShipmentScheduled)], ct);
     }
 
     // Demonstrates why a read side exists. The process manager minted the shipment id itself and no
@@ -164,9 +141,9 @@ public static class CleanOrderScenario
     {
         Console.WriteLine();
         Console.WriteLine("  3. Reading the minted shipment id back off the order's timeline.");
-        var view = await context.Queries.AskAsync(new GetOrderDetail(run.OrderId), ct)
-            ?? throw new InvalidOperationException(
-                $"The order detail read model carries no order {run.OrderId}.");
+        var view = await ScenarioWait.ForOrderAsync(
+            run.OrderId, run.CustomerId, nameof(ShipmentScheduled),
+            token => context.Queries.AskAsync(new GetOrderDetail(run.OrderId), token), ct);
 
         Console.WriteLine(
             "     timeline: " + string.Join(", ", view.Timeline.Select(row => row.EventType)) + ".");
@@ -190,11 +167,6 @@ public static class CleanOrderScenario
         Console.WriteLine($"     dispatched under carrier reference {carrierReference}.");
         await context.Commands.SendAsync(new DeliverShipment(shipmentId), ct);
         Console.WriteLine("     delivered. The process manager should now complete the order.");
-
-        // OrderCompleted is the last event of the workflow a projection observes. The process
-        // manager writes its own events after it, and those never reach a projection, which is why
-        // this wait is held against the feed head rather than the tail of the log.
-        await WaitAsync(context, "the delivered shipment and the completed order", [typeof(OrderCompleted)], ct);
     }
 
     // Reads the finished order back through the same query the UI asks, so what the scenario claims
@@ -204,9 +176,9 @@ public static class CleanOrderScenario
     {
         Console.WriteLine();
         Console.WriteLine("  5. Final state, read back through the query bus.");
-        var view = await context.Queries.AskAsync(new GetOrderDetail(run.OrderId), ct)
-            ?? throw new InvalidOperationException(
-                $"The order detail read model carries no order {run.OrderId}.");
+        var view = await ScenarioWait.ForOrderAsync(
+            run.OrderId, run.CustomerId, nameof(OrderCompleted),
+            token => context.Queries.AskAsync(new GetOrderDetail(run.OrderId), token), ct, OrderStatus.Completed);
 
         Console.WriteLine($"     order {view.Header.OrderId} for customer {view.Header.CustomerId}.");
         Console.WriteLine($"     status {view.Header.Status}, total {view.Header.Total}.");
@@ -235,30 +207,6 @@ public static class CleanOrderScenario
 
     private static string Stamp(DateTime? value)
         => value is null ? "never" : value.Value.ToString("u");
-
-    // One wait, narrated. The waiter derives the projections from the event types and returns the
-    // set it waited on, so the narration names what was waited for rather than what was hoped for.
-    // A bound that expires is reported as the bound expiring and then rethrown, because a wait that
-    // ran out has observed nothing and must never read as a leg that finished.
-    private static async Task WaitAsync(
-        SeederContext context, string label, Type[] eventTypes, CancellationToken ct)
-    {
-        Console.WriteLine($"     waiting on the projections that handle {label}.");
-        try
-        {
-            var names = await context.Waiter.WaitForCatchUpAsync(
-                eventTypes, WaitBudget, WaitPollInterval, ct);
-            Console.WriteLine($"     caught up: {string.Join(", ", names)}.");
-        }
-        catch (TimeoutException ex)
-        {
-            Console.Error.WriteLine(
-                $"     the wait on {label} ended on its bound of {WaitBudget.TotalSeconds:N0}s " +
-                "rather than on catch up. Nothing below this line ran.");
-            Console.Error.WriteLine($"     {ex.Message}");
-            throw;
-        }
-    }
 
     private sealed record CatalogueItem(string Sku, Guid InventoryId, int Quantity, decimal UnitPrice);
 

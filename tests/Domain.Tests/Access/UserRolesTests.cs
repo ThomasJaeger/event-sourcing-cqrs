@@ -32,6 +32,19 @@ public class UserRolesTests
     }
 
     [Fact]
+    public void Undefined_roles_cannot_enter_new_events()
+    {
+        var invalid = (Role)999;
+        Action create = () => UserRoles.Create(UserId, invalid);
+        create.Should().Throw<DomainException>();
+
+        var roles = UserRoles.Create(UserId, Role.Customer);
+        Action assign = () => roles.Assign(invalid);
+        assign.Should().Throw<DomainException>();
+        roles.Version.Should().Be(1);
+    }
+
+    [Fact]
     public void Assign_grants_a_second_role()
     {
         new AggregateTest<UserRoles>()

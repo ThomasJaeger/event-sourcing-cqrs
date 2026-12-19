@@ -36,6 +36,23 @@ public sealed class LoggingCommandBehavior<TCommand> : ICommandPipelineBehavior<
                 "Command {CommandType} completed in {ElapsedMs}ms (correlation {CorrelationId})",
                 typeof(TCommand).Name, stopwatch.ElapsedMilliseconds, correlationId);
         }
+        catch (ConcurrencyException conflict)
+        {
+            // Concurrent writers can lose the expected-version check. Keep a
+            // countable outcome for contention without a stack trace per retry.
+            _logger.LogInformation(
+                "Command {CommandType} encountered a version conflict at expected version {ExpectedVersion} " +
+                "after {ElapsedMs}ms (correlation {CorrelationId})",
+                typeof(TCommand).Name, conflict.ExpectedVersion, stopwatch.ElapsedMilliseconds, correlationId);
+            throw;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogInformation(
+                "Command {CommandType} cancelled after {ElapsedMs}ms (correlation {CorrelationId})",
+                typeof(TCommand).Name, stopwatch.ElapsedMilliseconds, correlationId);
+            throw;
+        }
         catch (Exception ex)
         {
             stopwatch.Stop();

@@ -204,22 +204,17 @@ public class DelayQueueSelfCancelTests : IClassFixture<PostgresFixture>
         IHost host, Guid orderId, CancellationToken ct)
     {
         var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
-        var eventStore = host.Services.GetRequiredService<IEventStore>();
         var customerId = Guid.NewGuid();
         var lineId = Guid.NewGuid();
         var now = DateTime.UtcNow;
-        var orderPlaced = Envelope(
-            stream, 4, new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now), now);
-
-        await eventStore.AppendAsync(stream, 0,
+        var seed = new HostEventSeed(host.Services, now, "self-cancel");
+        return await seed.AppendAsync(stream,
         [
-            Envelope(stream, 1, new OrderDrafted(orderId, customerId, now, "web"), now),
-            Envelope(stream, 2, new OrderLineAdded(orderId, lineId, "SKU-1", 1, new Money(20m, Currency.USD), now), now),
-            Envelope(stream, 3, new ShippingAddressSet(orderId, new Address("1 Main St", "Smalltown", "12345", "US"), now), now),
-            orderPlaced,
-        ], ct);
-
-        return orderPlaced.Metadata;
+            new OrderDrafted(orderId, customerId, now, "web"),
+            new OrderLineAdded(orderId, lineId, "SKU-1", 1, new Money(20m, Currency.USD), now),
+            new ShippingAddressSet(orderId, new Address("1 Main St", "Smalltown", "12345", "US"), now),
+            new OrderPlaced(orderId, customerId, new Money(20m, Currency.USD), now),
+        ], ct: ct);
     }
 
     private static async Task SeedDueTimeoutRowAsync(
@@ -251,28 +246,5 @@ public class DelayQueueSelfCancelTests : IClassFixture<PostgresFixture>
         cmd.Parameters.AddWithValue("attempts", NpgsqlDbType.Integer, 0);
         cmd.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, WellKnownTenants.Default.Value);
         await cmd.ExecuteNonQueryAsync(ct);
-    }
-
-    private static EventEnvelope Envelope(StreamId streamId, int version, IDomainEvent payload, DateTime now)
-    {
-        var eventId = Guid.NewGuid();
-        var metadata = new EventMetadata(
-            EventId: eventId,
-            CorrelationId: Guid.NewGuid(),
-            CausationId: Guid.NewGuid(),
-            ActorId: Guid.Empty,
-            Source: "self-cancel-red",
-            OccurredUtc: now,
-            Tenant: WellKnownTenants.Default);
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: version,
-            EventId: eventId,
-            EventType: payload.GetType().Name,
-            EventVersion: 1,
-            Payload: payload,
-            Metadata: metadata,
-            OccurredUtc: now,
-            GlobalPosition: 0);
     }
 }

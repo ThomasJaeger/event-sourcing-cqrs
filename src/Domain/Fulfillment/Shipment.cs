@@ -10,13 +10,13 @@ public sealed class Shipment : AggregateRoot
     private ShipmentStatus _status;
     private Guid _orderId;
 
-    public IReadOnlyList<ShipmentLine> Lines => _lines;
+    public IReadOnlyList<ShipmentLine> Lines { get; }
     public ShipmentStatus Status => _status;
     public Guid OrderId => _orderId;
 
     // Public for event-sourced rehydration. Use Shipment.Schedule(...) to
     // create a new shipment from a command.
-    public Shipment() { }
+    public Shipment() => Lines = _lines.AsReadOnly();
 
     public static Shipment Schedule(
         Guid shipmentId,
@@ -25,24 +25,33 @@ public sealed class Shipment : AggregateRoot
         IReadOnlyList<ShipmentLine> lines,
         DateTime utcNow)
     {
+        CommandInput.RequireId(shipmentId, "Shipment id");
+        CommandInput.RequireId(orderId, "Order id");
         CommandInput.RequireAddress(destination);
         if (lines is null || lines.Count == 0)
         {
             throw new DomainException("Cannot schedule shipment: at least one line is required.");
         }
-        foreach (var line in lines)
+        // Record the same lines we validate, independent of the caller's list.
+        var contents = Array.AsReadOnly(lines.ToArray());
+        var lineIds = new HashSet<Guid>();
+        foreach (var line in contents)
         {
             if (line is null || line.Quantity <= 0)
                 throw new DomainException("Shipment lines require a positive quantity.");
+            CommandInput.RequireId(line.LineId, "Shipment line id");
+            if (line.OrderId != orderId || !lineIds.Add(line.LineId))
+                throw new DomainException("Shipment lines must be distinct lines of the same order.");
             CommandInput.RequireText(line.Sku, "Shipment SKU");
         }
         var shipment = new Shipment();
-        shipment.Raise(new ShipmentScheduled(shipmentId, orderId, destination, lines, utcNow));
+        shipment.Raise(new ShipmentScheduled(shipmentId, orderId, destination, contents, utcNow));
         return shipment;
     }
 
     public void Dispatch(string carrierReference, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != ShipmentStatus.Scheduled)
         {
             throw new DomainException($"Cannot dispatch shipment {Id}: shipment is {_status}.");
@@ -57,6 +66,7 @@ public sealed class Shipment : AggregateRoot
 
     public void Deliver(DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != ShipmentStatus.Dispatched)
         {
             throw new DomainException($"Cannot deliver shipment {Id}: shipment is {_status}.");
@@ -69,6 +79,7 @@ public sealed class Shipment : AggregateRoot
     // Adjust precedent.
     public void Return(string reason, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != ShipmentStatus.Delivered)
         {
             throw new DomainException($"Cannot return shipment {Id}: shipment is {_status}.");

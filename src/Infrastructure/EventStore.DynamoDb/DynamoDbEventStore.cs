@@ -84,13 +84,12 @@ public sealed class DynamoDbEventStore : IEventStore
         IReadOnlyList<EventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(streamId);
-        ArgumentNullException.ThrowIfNull(events);
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
 
-        var rows = events
+        var rows = batch
             .Select(e => new AppendRow(
-                e.StreamId, e.StreamVersion, e.EventId, e.EventType, e.EventVersion,
-                _registry.NameFor(e.Payload.GetType()), e.Payload, e.Metadata, e.OccurredUtc))
+                e.StreamId, e.StreamVersion, e.EventId, e.EventVersion,
+                _registry.NameForAppend(e, _pipeline), e.Payload, e.Metadata, e.OccurredUtc))
             .ToList();
 
         return AppendRowsAsync(streamId, expectedVersion, rows, ct);
@@ -102,15 +101,14 @@ public sealed class DynamoDbEventStore : IEventStore
         IReadOnlyList<ProcessManagerEventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(streamId);
-        ArgumentNullException.ThrowIfNull(events);
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
 
         // PM events land in the same table and draw from the same counter as aggregate events, so
         // one global sequence spans both append paths (ADR 0013 keeps them apart at the type level,
         // not at the storage level). They skip no outbox because this engine has none.
-        var rows = events
+        var rows = batch
             .Select(e => new AppendRow(
-                e.StreamId, e.StreamVersion, e.EventId, e.EventType, e.EventVersion,
+                e.StreamId, e.StreamVersion, e.EventId, e.EventVersion,
                 _pmRegistry.NameFor(e.Payload.GetType()), e.Payload, e.Metadata, e.OccurredUtc))
             .ToList();
 
@@ -126,6 +124,8 @@ public sealed class DynamoDbEventStore : IEventStore
         }
 
         GuardItemBudget(rows.Count);
+        if (expectedVersion > 0)
+            await RequirePredecessorAsync(streamId, expectedVersion, ct);
 
         // The cap makes a writer that keeps losing the counter race fail loudly rather than spin
         // forever. Contention is this engine's normal case, so the default is generous.
@@ -153,18 +153,38 @@ public sealed class DynamoDbEventStore : IEventStore
                 {
                     case CancellationVerdict.VersionConflict:
                         throw new ConcurrencyException(streamId, expectedVersion);
-                    case CancellationVerdict.Propagate:
-                        throw;
                     case CancellationVerdict.Contention:
-                    default:
                         lastContention = cancelled;
-                        await Task.Delay(BackoffFor(attempt), ct);
+                        if (attempt < cap)
+                            await Task.Delay(BackoffFor(attempt), ct);
                         break;
+                    default:
+                        throw;
                 }
             }
         }
 
         throw new DynamoDbPositionContentionException(cap, lastContention!);
+    }
+
+    // An existing predecessor is immutable. A consistent read can prove it once,
+    // outside the retry loop, without spending a 101st transaction item on a full
+    // batch. The conditional put of version N+1 still decides concurrent writes.
+    private async Task RequirePredecessorAsync(StreamId streamId, int expectedVersion, CancellationToken ct)
+    {
+        var previous = await _client.GetItemAsync(new GetItemRequest
+        {
+            TableName = _options.TableName,
+            Key = new()
+            {
+                [DynamoDbSchema.PartitionKeyAttribute] = new AttributeValue { S = streamId.Value },
+                [DynamoDbSchema.SortKeyAttribute] = Number(expectedVersion),
+            },
+            ProjectionExpression = DynamoDbSchema.SortKeyAttribute,
+            ConsistentRead = true
+        }, ct);
+        if (previous.Item is not { Count: > 0 })
+            throw new ConcurrencyException(streamId, expectedVersion);
     }
 
     private static void GuardItemBudget(int eventCount)
@@ -307,7 +327,9 @@ public sealed class DynamoDbEventStore : IEventStore
             [DynamoDbSchema.StreamIdAttribute] = new AttributeValue { S = row.StreamId.Value },
             [DynamoDbSchema.VersionAttribute] = Number(row.Version),
             [DynamoDbSchema.EventIdAttribute] = new AttributeValue { S = row.EventId.ToString() },
-            [DynamoDbSchema.EventTypeAttribute] = new AttributeValue { S = row.EventType },
+            // Preserve both stored attributes for existing readers. Resolve the
+            // envelope label and hydration type from the same registration.
+            [DynamoDbSchema.EventTypeAttribute] = new AttributeValue { S = row.TypeName },
             [DynamoDbSchema.EventVersionAttribute] = Number(row.EventVersion),
             [DynamoDbSchema.PayloadAttribute] =
                 new AttributeValue { S = JsonSerializer.Serialize(row.Payload, row.Payload.GetType(), _jsonOptions) },
@@ -562,7 +584,6 @@ public sealed class DynamoDbEventStore : IEventStore
         StreamId StreamId,
         int Version,
         Guid EventId,
-        string EventType,
         int EventVersion,
         string TypeName,
         object Payload,

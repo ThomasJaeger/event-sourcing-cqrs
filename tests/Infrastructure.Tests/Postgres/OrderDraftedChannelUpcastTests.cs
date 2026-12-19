@@ -72,19 +72,17 @@ public class OrderDraftedChannelUpcastTests : IClassFixture<PostgresFixture>
         read[0].EventVersion.Should().Be(2);
     }
 
-    // The write-stamp the lineage exposes. An order drafted through the production write path carries a
-    // real channel, but the repository stamps every event at version 1. With the lineage in place,
-    // version 1 now means "the v1 shape", so the read resolves OrderDraftedV1, drops the channel the
-    // current payload carried, and the upcaster fills its default over the top. The repository must
-    // stamp the current version instead, so the read resolves the terminal and the drafted channel
-    // survives.
-    [Fact]
-    public async Task An_order_drafted_through_the_production_path_reads_back_with_its_channel()
+    // A stable storage name can outlive a CLR rename. In either case stamp
+    // version 2 so a reader preserves the channel supplied by the caller.
+    [Theory]
+    [InlineData(nameof(OrderDrafted))]
+    [InlineData("sales.order-drafted")]
+    public async Task An_order_drafted_through_the_production_path_reads_back_with_its_channel(string storageName)
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();
         await using var dataSource = NpgsqlDataSource.Create(connStr);
         var jsonOptions = CreateJsonOptions();
-        var registry = new EventTypeRegistry().Register<OrderDrafted>();
+        var registry = new EventTypeRegistry().Register<OrderDrafted>(storageName);
         var pipeline = new EventUpcasterPipeline(registry, [new OrderDraftedV1ToV2()]);
         var store = new PostgresEventStore(
             new NpgsqlConnectionFactory(dataSource),
@@ -108,6 +106,7 @@ public class OrderDraftedChannelUpcastTests : IClassFixture<PostgresFixture>
         read.Should().ContainSingle();
         var drafted = read[0].Payload.Should().BeOfType<OrderDrafted>().Which;
         drafted.Channel.Should().Be("phone");
+        read[0].EventType.Should().Be(storageName);
         read[0].EventVersion.Should().Be(2);
     }
 

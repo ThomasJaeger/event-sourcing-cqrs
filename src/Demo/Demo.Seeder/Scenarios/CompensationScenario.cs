@@ -38,12 +38,6 @@ public static class CompensationScenario
     private static readonly Address ShippingAddress =
         new("500 Terry Francine Street", "South San Francisco", "94080", "US");
 
-    // The same bounds the clean scenario runs, and for the same reasons: the outbox wakes on a
-    // notification and falls back to a 500ms idle poll, and the poll interval samples at least
-    // twice per worst-case drain cycle.
-    private static readonly TimeSpan WaitBudget = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan WaitPollInterval = TimeSpan.FromMilliseconds(250);
-
     public static async Task RunAsync(SeederContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -62,8 +56,8 @@ public static class CompensationScenario
         Console.WriteLine($"  this run's order {orderId} for a fresh customer {customerId}.");
         Console.WriteLine($"  its one line carries {sku}, a SKU no inventory was ever created for.");
         Console.WriteLine(
-            $"  the wait is bounded at {WaitBudget.TotalSeconds:N0}s and polls every " +
-            $"{WaitPollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
+            $"  the wait is bounded at {ScenarioWait.Budget.TotalSeconds:N0}s and polls every " +
+            $"{ScenarioWait.PollInterval.TotalMilliseconds:N0}ms. A wait that ends on its bound fails the run.");
 
         Console.WriteLine();
         Console.WriteLine("  1. Drafting, filling and placing an ordinary order.");
@@ -82,23 +76,16 @@ public static class CompensationScenario
         Console.WriteLine("     then it resolves each line's SKU through the lookup projection, and finds nothing.");
         Console.WriteLine("     with no line reserved there is nothing to release, so it cancels and voids.");
 
-        await WaitForCompensationAsync(context, orderId, ct);
-
-        await NarrateFinalStateAsync(context, orderId, ct);
+        var view = await ScenarioWait.ForOrderAsync(
+            orderId, customerId, nameof(PaymentVoided),
+            token => context.Queries.AskAsync(new GetOrderDetail(orderId), token), ct, OrderStatus.Cancelled);
+        NarrateFinalState(view);
     }
 
-    // Reads the compensated order back through the same query the UI asks. The timeline is the
-    // interesting part: it carries the authorization and the void side by side, which is the whole
-    // of what a compensating action means here.
-    private static async Task NarrateFinalStateAsync(
-        SeederContext context, Guid orderId, CancellationToken ct)
+    private static void NarrateFinalState(OrderDetailView view)
     {
         Console.WriteLine();
         Console.WriteLine("  3. Final state, read back through the query bus.");
-        var view = await context.Queries.AskAsync(new GetOrderDetail(orderId), ct)
-            ?? throw new InvalidOperationException(
-                $"The order detail read model carries no order {orderId}.");
-
         Console.WriteLine($"     order {view.Header.OrderId} for customer {view.Header.CustomerId}.");
         Console.WriteLine($"     status {view.Header.Status}, total {view.Header.Total}.");
         Console.WriteLine(
@@ -115,32 +102,4 @@ public static class CompensationScenario
 
     private static string Stamp(DateTime? value)
         => value is null ? "never" : value.Value.ToString("u");
-
-    private static async Task WaitForCompensationAsync(
-        SeederContext context, Guid orderId, CancellationToken ct)
-    {
-        Console.WriteLine("     waiting for this order's cancellation and payment void.");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(WaitBudget);
-        try
-        {
-            while (true)
-            {
-                deadline.Token.ThrowIfCancellationRequested();
-                var view = await context.Queries.AskAsync(new GetOrderDetail(orderId), deadline.Token);
-                if (view?.Header.Status == OrderStatus.Cancelled
-                    && view.Timeline.Any(row => row.EventType == nameof(PaymentVoided)))
-                {
-                    Console.WriteLine("     compensation observed: the order is cancelled and its payment is voided.");
-                    return;
-                }
-                await Task.Delay(WaitPollInterval, deadline.Token);
-            }
-        }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
-        {
-            throw new TimeoutException(
-                $"Order {orderId} did not reach cancelled state with a voided payment within {WaitBudget}.", ex);
-        }
-    }
 }

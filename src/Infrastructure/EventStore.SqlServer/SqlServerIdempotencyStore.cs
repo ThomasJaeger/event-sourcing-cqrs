@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text;
 using EventSourcingCqrs.Domain.Abstractions;
 using Microsoft.Data.SqlClient;
 
@@ -22,17 +23,15 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
 
     public async Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
 
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var cmd = new SqlCommand(
             "SELECT 1 FROM event_store.command_idempotency " +
-            "WHERE tenant_id = @tenant AND idempotency_key = @key " +
-            "AND CONVERT(varbinary(max), CONVERT(nvarchar(max), idempotency_key)) = " +
-            "CONVERT(varbinary(max), CONVERT(nvarchar(max), @key))",
+            "WHERE tenant_id = @tenant AND idempotency_key_bytes = @bytes",
             connection);
         AddUuid(cmd, "tenant", tenant.Value);
-        AddKey(cmd, "key", idempotencyKey);
+        AddKeyBytes(cmd, idempotencyKey);
 
         var result = await cmd.ExecuteScalarAsync(ct);
         return result is not null and not DBNull;
@@ -59,7 +58,7 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
     public async Task<bool> TryRecordAsync(
         TenantId tenant, string idempotencyKey, string commandType, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(commandType);
 
         await using var connection = await _factory.OpenConnectionAsync(ct);
@@ -68,11 +67,14 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
             "SELECT @tenant, @key, @command_type " +
             "WHERE NOT EXISTS ( " +
             "    SELECT 1 FROM event_store.command_idempotency WITH (UPDLOCK, HOLDLOCK) " +
-            "    WHERE tenant_id = @tenant AND idempotency_key = @key)",
+            "    WHERE tenant_id = @tenant AND idempotency_key_bytes = @bytes)",
             connection);
         AddUuid(cmd, "tenant", tenant.Value);
-        AddKey(cmd, "key", idempotencyKey);
-        AddKey(cmd, "command_type", commandType);
+        AddKeyBytes(cmd, idempotencyKey);
+        // NVARCHAR arrives losslessly even when the connection code page
+        // differs from the UTF-8 column. SQL Server performs the conversion.
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, IdempotencyKeys.MaximumBytes).Value = idempotencyKey;
+        cmd.Parameters.Add("@command_type", SqlDbType.NVarChar, -1).Value = commandType;
 
         var rows = await cmd.ExecuteNonQueryAsync(ct);
         return rows == 1;
@@ -81,9 +83,7 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
     private static void AddUuid(SqlCommand cmd, string name, Guid value)
         => cmd.Parameters.Add("@" + name, SqlDbType.UniqueIdentifier).Value = value;
 
-    // VarChar to match the column, which keeps the primary-key seek on (tenant_id,
-    // idempotency_key). An NVARCHAR parameter against a VARCHAR key column converts the column and
-    // costs the seek, and this is the hottest lookup on the command path.
-    private static void AddKey(SqlCommand cmd, string name, string value)
-        => cmd.Parameters.Add("@" + name, SqlDbType.VarChar, 200).Value = value;
+    private static void AddKeyBytes(SqlCommand cmd, string key)
+        => cmd.Parameters.Add("@bytes", SqlDbType.VarBinary, IdempotencyKeys.MaximumBytes).Value =
+            Encoding.UTF8.GetBytes(key);
 }

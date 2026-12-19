@@ -55,7 +55,7 @@ public sealed class ProcessManagerRepository<TPm> : IProcessManagerRepository<TP
         var expectedVersion = pm.Version - events.Count;
         var envelopes = BuildEnvelopes(pm.StreamId, expectedVersion, events);
         await _store.AppendProcessManagerEventsAsync(pm.StreamId, expectedVersion, envelopes, ct);
-        pm.MarkCommitted();
+        pm.MarkCommitted(events.Count);
     }
 
     // Mirrors EventStoreRepository.BuildEnvelopes: the first event is caused by

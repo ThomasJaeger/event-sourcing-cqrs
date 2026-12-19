@@ -11,16 +11,17 @@ public static class ContractEnvelopes
     private static readonly DateTime FrozenOccurredUtc =
         new(2026, 7, 13, 12, 0, 0, DateTimeKind.Utc);
 
-    public static StreamId NewStreamId()
-        => StreamId.Parse($"contract:{Guid.NewGuid():N}");
+    public static StreamId NewStreamId() => NewStreamId(WellKnownTenants.Default);
+
+    public static StreamId NewStreamId(TenantId tenant)
+        => tenant == WellKnownTenants.Default
+            ? StreamId.Parse($"contract:{Guid.NewGuid():N}")
+            : StreamId.Parse($"contract:{tenant.Value:N}:{Guid.NewGuid():N}");
 
     public static StreamId NewProcessManagerStreamId()
         => StreamId.ForProcessManager(
             StreamPrefixes.OrderFulfillmentPm, WellKnownTenants.Default, Guid.NewGuid());
 
-    // The tenant rides on the metadata, not on the stream id. StreamId only composes a tenant
-    // for process-manager streams, and the tenant-scoped read filters on the tenant the
-    // envelope's metadata carries, so metadata is the seam a tenant fact has to drive.
     // source is a knob because it is the one free-text field on the metadata, which makes it the
     // only place the suite can drive non-ASCII content through the metadata column.
     public static EventEnvelope Build(

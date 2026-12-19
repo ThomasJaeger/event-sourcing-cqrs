@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Application.Authorization;
@@ -34,8 +35,7 @@ public static class RolePermissionPolicy
         // process manager or a compensation routine dispatches under the system actor. Least privilege,
         // so it drops CapturePayment (dispatched by nothing in v1), RefundPayment (user-only), and
         // DispatchShipment (user-only), and adds the compensation dispatches CancelOrder, VoidPayment,
-        // and AdjustInventory. Enforcement does not touch the caused path yet, so this pre-stages the
-        // caused-command commit with no P9.4 runtime effect.
+        // and AdjustInventory.
         var system = new HashSet<Permission>
         {
             Permission.AuthorizePayment,
@@ -52,12 +52,20 @@ public static class RolePermissionPolicy
         // invariant cannot drift as the permission set grows.
         var admin = new HashSet<Permission>(Enum.GetValues<Permission>());
 
-        return new Dictionary<Role, IReadOnlySet<Permission>>
+        return Freeze(new Dictionary<Role, IReadOnlySet<Permission>>
         {
             [Role.Customer] = customer,
             [Role.Support] = support,
             [Role.Admin] = admin,
             [Role.System] = system,
-        };
+        });
     }
+
+    // Both the registry and the ownership check consume policy data. Freeze
+    // the grants as well as the map so no caller can change them after validation.
+    internal static IReadOnlyDictionary<Role, IReadOnlySet<Permission>> Freeze(
+        IReadOnlyDictionary<Role, IReadOnlySet<Permission>> policy)
+        => policy.ToFrozenDictionary(entry => entry.Key, entry =>
+            (IReadOnlySet<Permission>)(entry.Value?.ToFrozenSet()
+                ?? throw new RolePermissionPolicyException($"Missing permissions for role '{entry.Key}'.")));
 }

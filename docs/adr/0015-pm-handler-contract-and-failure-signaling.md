@@ -111,3 +111,10 @@ commit reaches it.
 - The state-guard-only atomicity proves insufficient because a failure mode
   slips between dispatch and save that the guard does not catch. Explicit
   transaction or saga-log wrapping gets reconsidered.
+
+## Amendment (December 2026)
+
+The concurrency trigger above applied to inventory fan-out. Fulfillment and returns now
+serialize lines for a single SKU within a workflow. A concurrency conflict on those writes
+escapes for redelivery with the same per-line keys. A business rejection remains an
+outcome. See [ADR 0057](0057-append-integrity-and-recovery.md).

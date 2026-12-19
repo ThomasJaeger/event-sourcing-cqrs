@@ -27,6 +27,8 @@ public sealed class Payment : AggregateRoot
         string paymentMethodReference,
         DateTime utcNow)
     {
+        CommandInput.RequireId(paymentId, "Payment id");
+        CommandInput.RequireId(orderId, "Order id");
         CommandInput.RequireAmount(amount, "Payment amount");
         if (amount.IsNegative || amount.IsZero)
         {
@@ -46,6 +48,7 @@ public sealed class Payment : AggregateRoot
 
     public void Capture(DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != PaymentStatus.Authorized)
         {
             throw new DomainException($"Cannot capture payment {Id}: payment is {_status}.");
@@ -58,6 +61,7 @@ public sealed class Payment : AggregateRoot
 
     public void Refund(string reason, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != PaymentStatus.Captured)
         {
             throw new DomainException($"Cannot refund payment {Id}: payment is {_status}.");
@@ -77,6 +81,7 @@ public sealed class Payment : AggregateRoot
     // payment-processor semantics.
     public void Void(string reason, DateTime utcNow)
     {
+        EnsureInitialized();
         if (_status != PaymentStatus.Authorized)
         {
             throw new DomainException($"Cannot void payment {Id}: payment is {_status}.");

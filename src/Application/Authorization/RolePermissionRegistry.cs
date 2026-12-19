@@ -14,9 +14,16 @@ public sealed class RolePermissionRegistry
     {
         ArgumentNullException.ThrowIfNull(policy);
 
+        _policy = RolePermissionPolicy.Freeze(policy);
+        foreach (var role in _policy.Keys)
+        {
+            if (!Enum.IsDefined(role))
+                throw new RolePermissionPolicyException($"Undefined role '{role}' in role-to-permission policy.");
+        }
+
         foreach (var role in Enum.GetValues<Role>())
         {
-            if (!policy.TryGetValue(role, out var permissions))
+            if (!_policy.TryGetValue(role, out var permissions))
             {
                 throw new RolePermissionPolicyException(
                     $"Role-to-permission policy has no entry for role '{role}'. Every role must map to a permission set.");
@@ -31,8 +38,6 @@ public sealed class RolePermissionRegistry
                 }
             }
         }
-
-        _policy = policy;
     }
 
     public IReadOnlySet<Permission> PermissionsFor(Role role)

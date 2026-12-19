@@ -9,11 +9,8 @@ namespace EventSourcingCqrs.EventStore.ContractTests;
 // all four adapters pass this suite; the suite is what makes that claim checkable instead of
 // merely asserted.
 //
-// Provenance, stated plainly rather than dressed up. Against the PostgreSQL adapter every fact
-// here is a characterization: the behaviors are already provided by production code, most are
-// already pinned Postgres-homed, and these facts were green the day they were written. No RED
-// preceded them and none was staged. The suite's honest failure window opens against the next
-// adapter, which has to earn the same green without the suite bending to accommodate it.
+// The original facts characterized the PostgreSQL adapter. The later append
+// guards also cover invalid requests that persisted on existing adapters.
 //
 // This project references Domain.Abstractions and the test frameworks, and no adapter. That is
 // the enforcement: the suite cannot reach for an engine's types even by accident, so what it
@@ -31,6 +28,24 @@ public abstract class EventStoreContractTests
 {
     // One backend per fact, isolated from every other. The adapter's test project supplies it.
     protected abstract Task<IEventStoreContractBackend> CreateBackendAsync();
+
+    [Fact]
+    public async Task The_registered_name_is_authoritative_on_both_append_paths()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var pm = ContractEnvelopes.NewProcessManagerStreamId();
+        var entry = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("note"));
+        var step = ContractEnvelopes.BuildProcessManager(pm, 1, new ContractStepRecorded(1));
+
+        await backend.Store.AppendAsync(stream, 0, [entry with { EventType = "stale-label" }], default);
+        await backend.Store.AppendProcessManagerEventsAsync(pm, 0, [step with { EventType = "stale-label" }], default);
+
+        var events = await backend.Store.ReadStreamAsync(stream, 0, default);
+        var transitions = await backend.Store.ReadProcessManagerStreamAsync(pm, 0, default);
+        events.Should().ContainSingle().Which.EventType.Should().Be(nameof(ContractOrderNoted));
+        transitions.Should().ContainSingle().Which.EventType.Should().Be(nameof(ContractStepRecorded));
+    }
 
     [Fact]
     public async Task Command_receipt_is_committed_with_event_and_is_exact_and_stream_scoped()
@@ -98,11 +113,7 @@ public abstract class EventStoreContractTests
             [ContractEnvelopes.Build(stream, 1, new ContractOrderPlaced(Guid.NewGuid(), 10m))],
             CancellationToken.None);
 
-        // A second writer still believes the stream sits at version 0, so it computes version 1
-        // for its first envelope. Conflict detection is let-the-write-fail: the append is
-        // attempted, the engine's uniqueness constraint on (stream, version) fires, and the
-        // adapter translates its native error into the one store-agnostic type. No read-check,
-        // no pre-flight compare.
+        // A second writer still believes the stream sits at version 0.
         var stale = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("stale"));
         var act = async () =>
             await backend.Store.AppendAsync(stream, 0, [stale], CancellationToken.None);
@@ -110,6 +121,174 @@ public abstract class EventStoreContractTests
         var ex = (await act.Should().ThrowAsync<ConcurrencyException>()).Which;
         ex.StreamId.Should().Be(stream);
         ex.ExpectedVersion.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_expected_version_ahead_of_the_stream_cannot_create_a_gap()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var first = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("first"));
+        await backend.Store.AppendAsync(stream, 0, [first], default);
+
+        var third = ContractEnvelopes.Build(stream, 3, new ContractOrderNoted("third"));
+        Func<Task> append = () => backend.Store.AppendAsync(stream, 2, [third], default);
+
+        var conflict = (await append.Should().ThrowAsync<ConcurrencyException>()).Which;
+        conflict.StreamId.Should().Be(stream);
+        conflict.ExpectedVersion.Should().Be(2);
+        (await backend.Store.ReadStreamAsync(stream)).Select(e => e.EventId).Should().Equal(first.EventId);
+        (await ReadFeedAsync(backend.Store)).Select(e => e.EventId).Should().Equal(first.EventId);
+    }
+
+    [Fact]
+    public async Task A_new_process_manager_stream_cannot_start_at_a_future_version()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewProcessManagerStreamId();
+        var second = ContractEnvelopes.BuildProcessManager(stream, 2, new ContractStepRecorded(2));
+        Func<Task> append = () => backend.Store.AppendProcessManagerEventsAsync(stream, 1, [second], default);
+
+        var conflict = (await append.Should().ThrowAsync<ConcurrencyException>()).Which;
+        conflict.StreamId.Should().Be(stream);
+        conflict.ExpectedVersion.Should().Be(1);
+        (await backend.Store.ReadProcessManagerStreamAsync(stream)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_malformed_batch_is_rejected_before_any_event_is_written()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var other = ContractEnvelopes.NewStreamId();
+        var first = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("first"));
+        var second = ContractEnvelopes.Build(stream, 2, new ContractOrderNoted("second"));
+
+        Func<Task> mixed = () => backend.Store.AppendAsync(
+            stream, 0, [first, second with { StreamId = other }], default);
+        Func<Task> gap = () => backend.Store.AppendAsync(
+            stream, 0, [first, second with { StreamVersion = 3 }], default);
+        await mixed.Should().ThrowAsync<ArgumentException>();
+        await gap.Should().ThrowAsync<ArgumentException>();
+        (await backend.Store.ReadStreamAsync(stream)).Should().BeEmpty();
+        (await backend.Store.ReadStreamAsync(other)).Should().BeEmpty();
+        (await ReadFeedAsync(backend.Store)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_process_manager_batch_must_target_one_contiguous_process_manager_stream()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewProcessManagerStreamId();
+        var other = ContractEnvelopes.NewProcessManagerStreamId();
+        var first = ContractEnvelopes.BuildProcessManager(stream, 1, new ContractStepRecorded(1));
+        var second = ContractEnvelopes.BuildProcessManager(stream, 2, new ContractStepRecorded(2));
+
+        Func<Task> mixed = () => backend.Store.AppendProcessManagerEventsAsync(
+            stream, 0, [first, second with { StreamId = other }], default);
+        Func<Task> gap = () => backend.Store.AppendProcessManagerEventsAsync(
+            stream, 0, [first, second with { StreamVersion = 3 }], default);
+        await mixed.Should().ThrowAsync<ArgumentException>();
+        await gap.Should().ThrowAsync<ArgumentException>();
+        (await backend.Store.ReadProcessManagerStreamAsync(stream)).Should().BeEmpty();
+        (await backend.Store.ReadProcessManagerStreamAsync(other)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Append_rejects_streams_from_the_wrong_event_family()
+    {
+        await using var backend = await CreateBackendAsync();
+        var pm = ContractEnvelopes.NewProcessManagerStreamId();
+        var aggregate = ContractEnvelopes.NewStreamId();
+
+        Func<Task> publishPrivate = () => backend.Store.AppendProcessManagerEventsAsync(
+            aggregate, 0, [ContractEnvelopes.BuildProcessManager(aggregate, 1, new ContractStepRecorded(1))], default);
+        Func<Task> hidePublic = () => backend.Store.AppendAsync(
+            pm, 0, [ContractEnvelopes.Build(pm, 1, new ContractOrderNoted("hidden"))], default);
+        await publishPrivate.Should().ThrowAsync<ArgumentException>();
+        await hidePublic.Should().ThrowAsync<ArgumentException>();
+        (await backend.ReadCommittedPositionsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_append_cannot_route_events_to_a_different_tenant_through_metadata()
+    {
+        await using var backend = await CreateBackendAsync();
+        var other = TenantId.From(Guid.NewGuid());
+        var stream = ContractEnvelopes.NewStreamId();
+        var pm = StreamId.ForProcessManager(StreamPrefixes.ReturnPm, other, Guid.NewGuid());
+        var valid = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("first"));
+        var foreign = ContractEnvelopes.Build(stream, 2, new ContractOrderNoted("second"), tenant: other);
+        var wrongPm = ContractEnvelopes.BuildProcessManager(pm, 1, new ContractStepRecorded(1));
+
+        Func<Task> append = () => backend.Store.AppendAsync(stream, 0, [valid, foreign], default);
+        Func<Task> appendPm = () => backend.Store.AppendProcessManagerEventsAsync(pm, 0, [wrongPm], default);
+        await append.Should().ThrowAsync<ArgumentException>();
+        await appendPm.Should().ThrowAsync<ArgumentException>();
+        (await backend.ReadCommittedPositionsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_event_id_in_metadata_must_match_the_stored_identity()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var pm = ContractEnvelopes.NewProcessManagerStreamId();
+        var item = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("note"));
+        var step = ContractEnvelopes.BuildProcessManager(pm, 1, new ContractStepRecorded(1));
+
+        Func<Task> append = () => backend.Store.AppendAsync(
+            stream, 0, [item with { EventId = Guid.NewGuid() }], default);
+        Func<Task> appendPm = () => backend.Store.AppendProcessManagerEventsAsync(
+            pm, 0, [step with { EventId = Guid.NewGuid() }], default);
+        await append.Should().ThrowAsync<ArgumentException>();
+        await appendPm.Should().ThrowAsync<ArgumentException>();
+        (await backend.ReadCommittedPositionsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_schema_version_must_fit_the_same_positive_range_in_every_store()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var pm = ContractEnvelopes.NewProcessManagerStreamId();
+        var item = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("note"));
+        var step = ContractEnvelopes.BuildProcessManager(pm, 1, new ContractStepRecorded(1));
+
+        foreach (var version in new[] { 65_537, short.MaxValue + 1, 0, -1 })
+        {
+            // Narrowing 65537 to Int16 would silently select the version-1 reader.
+            Func<Task> append = () => backend.Store.AppendAsync(
+                stream, 0, [item with { EventVersion = version }], default);
+            Func<Task> appendPm = () => backend.Store.AppendProcessManagerEventsAsync(
+                pm, 0, [step with { EventVersion = version }], default);
+            await append.Should().ThrowAsync<ArgumentException>();
+            await appendPm.Should().ThrowAsync<ArgumentException>();
+        }
+        (await backend.ReadCommittedPositionsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_missing_identity_or_payload_invalidates_the_whole_append()
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var pm = ContractEnvelopes.NewProcessManagerStreamId();
+        var item = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("note"));
+        var step = ContractEnvelopes.BuildProcessManager(pm, 1, new ContractStepRecorded(1));
+        var missingId = ContractEnvelopes.Build(stream, 2, new ContractOrderNoted("second"), Guid.Empty);
+        var missingPmId = ContractEnvelopes.BuildProcessManager(pm, 2, new ContractStepRecorded(2), Guid.Empty);
+
+        Func<Task> append = () => backend.Store.AppendAsync(stream, 0, [item, missingId], default);
+        Func<Task> appendPm = () => backend.Store.AppendProcessManagerEventsAsync(pm, 0, [step, missingPmId], default);
+        Func<Task> noPayload = () => backend.Store.AppendAsync(stream, 0, [item with { Payload = null! }], default);
+        Func<Task> noPmPayload = () => backend.Store.AppendProcessManagerEventsAsync(
+            pm, 0, [step with { Payload = null! }], default);
+        await append.Should().ThrowAsync<ArgumentException>();
+        await appendPm.Should().ThrowAsync<ArgumentException>();
+        await noPayload.Should().ThrowAsync<ArgumentException>();
+        await noPmPayload.Should().ThrowAsync<ArgumentException>();
+        (await backend.ReadCommittedPositionsAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -360,9 +539,7 @@ public abstract class EventStoreContractTests
             [ContractEnvelopes.BuildProcessManager(stream, 1, new ContractStepRecorded(1))],
             CancellationToken.None);
 
-        // The PM append path owes the same concurrency contract as the aggregate path: same
-        // (stream, version) uniqueness, same let-the-write-fail detection, same store-agnostic
-        // exception carrying the same payload.
+        // The PM append path owes the same concurrency contract as the aggregate path.
         var stale = ContractEnvelopes.BuildProcessManager(stream, 1, new ContractStepRecorded(2));
         var act = async () => await backend.Store.AppendProcessManagerEventsAsync(
             stream, 0, [stale], CancellationToken.None);
@@ -426,7 +603,7 @@ public abstract class EventStoreContractTests
     // promise contiguity.
     private static async Task<long> AppendOneAsync(IEventStore store, TenantId tenant)
     {
-        var stream = ContractEnvelopes.NewStreamId();
+        var stream = ContractEnvelopes.NewStreamId(tenant);
         await store.AppendAsync(stream, 0,
             [ContractEnvelopes.Build(
                 stream, 1, new ContractOrderPlaced(Guid.NewGuid(), 10m), tenant: tenant)],

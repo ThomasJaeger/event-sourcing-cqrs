@@ -21,6 +21,7 @@ internal sealed class RecordingSnapshotStore : ISnapshotStore
     public StreamId? LastLoadStreamId { get; private set; }
 
     public bool ThrowOnSave { get; set; }
+    public Exception? LoadFailure { get; init; }
 
     // Seeds a snapshot the store will return on load only when the caller asks at this exact schema
     // version, so a fact can stage a mismatched-schema row and watch the repository fall back to replay.
@@ -51,6 +52,7 @@ internal sealed class RecordingSnapshotStore : ISnapshotStore
         LoadCallCount++;
         LastLoadStreamId = streamId;
         LastLoadExpectedSchemaVersion = expectedSchemaVersion;
+        if (LoadFailure is not null) throw LoadFailure;
 
         if (_seeds.TryGetValue(streamId, out var seed)
             && seed.SchemaVersion == expectedSchemaVersion

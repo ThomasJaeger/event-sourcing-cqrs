@@ -39,6 +39,29 @@ public class SnapshottingRepositoryEndToEndTests : IClassFixture<PostgresFixture
         _fixture = fixture;
     }
 
+    [Fact]
+    public async Task An_order_snapshot_ahead_of_the_restored_database_cannot_supply_uncommitted_lines()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        await using var dataSource = NpgsqlDataSource.Create(connStr);
+        var factory = new NpgsqlConnectionFactory(dataSource);
+        var options = CreateJsonOptions();
+        var snapshots = new PostgresSnapshotStore(factory, options);
+        var repository = SnapshottingRepo(CreateStore(factory, options), snapshots);
+        var order = Order.Draft(Guid.NewGuid(), Guid.NewGuid(), At, "web");
+        await repository.SaveAsync(order, default);
+
+        // Simulate a cache restored to a later point in time than the event store.
+        order.AddLine(Guid.NewGuid(), "SKU-1", 1, TenUsd, At);
+        await snapshots.SaveAsync(StreamFor(order.Id), order.ToSnapshot(), order.Version,
+            OrderSnapshot.SnapshotSchemaVersion, default);
+
+        var loaded = await repository.LoadAsync(order.Id, default);
+
+        loaded!.Version.Should().Be(1);
+        loaded.Lines.Should().BeEmpty();
+    }
+
     // (a) Equivalence (green-on-write characterization; the mechanism was RED-proven at S2b unit level):
     // an order driven past the interval through the snapshotting repository against the real store, loaded
     // back through the snapshotting repository, equals the same stream full-replayed through a plain

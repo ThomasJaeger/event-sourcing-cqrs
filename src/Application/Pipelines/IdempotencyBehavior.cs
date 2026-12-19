@@ -35,10 +35,8 @@ public sealed class IdempotencyBehavior<TCommand> : ICommandPipelineBehavior<TCo
             return;
         }
 
-        // The narrowest shipped store uses a 200-byte UTF-8 key. Reject before
-        // executing any effects, rather than discovering an oversized key afterward.
-        if (System.Text.Encoding.UTF8.GetByteCount(key) > 200)
-            throw new ValidationException([new ValidationError("IdempotencyKey", "Must not exceed 200 UTF-8 bytes.")]);
+        if (IdempotencyKeys.GetValidationError(key) is { } error)
+            throw new ValidationException([new ValidationError("IdempotencyKey", error)]);
 
         var tenant = _tenantAccessor.Current ?? throw new MissingTenantContextException();
 

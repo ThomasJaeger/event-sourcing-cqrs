@@ -97,6 +97,33 @@ public class PostgresCustomerSummaryStoreTests : IClassFixture<PostgresFixture>
     }
 
     [Fact]
+    public async Task Lifetime_value_can_exceed_the_per_order_limit_and_still_net_a_cancellation()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        await using var dataSource = NpgsqlDataSource.Create(connStr);
+        var factory = new NpgsqlReadModelConnectionFactory(dataSource);
+        var store = new PostgresCustomerSummaryStore(factory, new PostgresCheckpointStore(factory),
+            TestNotificationPublisher.Create(), new StubTenantAccessor { Current = WellKnownTenants.Default });
+        var customerId = Guid.NewGuid();
+        var total = new Money(60_000_000_000_000.12m, Currency.USD);
+
+        await using (var uow = await store.BeginAsync(default))
+        {
+            await uow.ApplyPlacementAsync(customerId, total, PlacedAt, SystemAt, default);
+            await uow.ApplyPlacementAsync(customerId, total, LaterAt, SystemAt, default);
+            await uow.CommitAsync(ProjectionName, 2, default);
+        }
+        (await store.GetAsync(customerId, default))!.LifetimeValue.Should().Be(total + total);
+
+        await using (var uow = await store.BeginAsync(default))
+        {
+            await uow.ApplyCancellationAsync(customerId, total, SystemAt, default);
+            await uow.CommitAsync(ProjectionName, 3, default);
+        }
+        (await store.GetAsync(customerId, default))!.LifetimeValue.Should().Be(total);
+    }
+
+    [Fact]
     public async Task ApplyCancellation_decrements_and_leaves_last_order_utc()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();

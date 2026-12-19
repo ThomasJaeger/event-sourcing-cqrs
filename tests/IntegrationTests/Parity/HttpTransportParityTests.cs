@@ -11,6 +11,7 @@ using EventSourcingCqrs.Domain.SharedKernel;
 using EventSourcingCqrs.IntegrationTests.Commands;
 using EventSourcingCqrs.IntegrationTests.Commands.Billing;
 using EventSourcingCqrs.IntegrationTests.Commands.Fulfillment;
+using EventSourcingCqrs.TestInfrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -313,7 +314,7 @@ public sealed class HttpTransportParityTests : IClassFixture<ApiFixture>
     }
 
     private Task SeedAsync(StreamId stream, params IDomainEvent[] events) =>
-        EventStoreSeed.AppendAsync(EventStore, stream, events);
+        new HostEventSeed(_fixture.Factory.Services, Seed, "integration-test-seed").AppendAsync(stream, events);
 
     private Task SeedDraftedAsync(Guid id) =>
         SeedAsync(OrderStream(id), new OrderDrafted(id, Guid.NewGuid(), Seed, "web"));

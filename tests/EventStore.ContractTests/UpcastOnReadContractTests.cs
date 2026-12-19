@@ -4,7 +4,7 @@ using Xunit;
 
 namespace EventSourcingCqrs.EventStore.ContractTests;
 
-// Upcast-on-read across all four engines (Chapter 11: Upcasting). Every fact here is a
+// Upcast-on-read across all four engines (Chapter 11: Upcasting). The two read facts are a
 // green-on-write characterization, and its provenance is the reason it carries no RED of its own:
 // the mechanism it pins was RED-proven already, at the V1 unit level in EventUpcasterPipelineTests
 // and at the V2a composition level in EventUpcasterPipelineCompositionTests. What is new is not the
@@ -20,6 +20,30 @@ namespace EventSourcingCqrs.EventStore.ContractTests;
 public abstract class UpcastOnReadContractTests
 {
     protected abstract Task<IUpcastSeedingContractBackend> CreateBackendAsync();
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Append_rejects_a_current_payload_with_the_wrong_lineage_version(int version)
+    {
+        await using var backend = await CreateBackendAsync();
+        var stream = ContractEnvelopes.NewStreamId();
+        var first = ContractEnvelopes.Build(stream, 1, new ContractOrderNoted("first"));
+        var item = new ContractItemArchived(Guid.NewGuid(), Revision: 42);
+        var current = ContractEnvelopes.Build(stream, 2, item) with { EventVersion = 2 };
+        // Version 1 would let the upcaster silently substitute its default revision
+        // for 42. Version 3 would make the stream unreadable by this deployment.
+        var append = async () => await backend.Store.AppendAsync(
+            stream, 0, [first, current with { EventVersion = version }], default);
+
+        await append.Should().ThrowAsync<ArgumentException>();
+        (await backend.Store.ReadStreamAsync(stream, 0, default)).Should().BeEmpty();
+
+        await backend.Store.AppendAsync(stream, 0, [first, current], default);
+        var read = await backend.Store.ReadStreamAsync(stream, 0, default);
+        read.Should().HaveCount(2);
+        read[1].Payload.Should().Be(item);
+    }
 
     [Fact]
     public async Task ReadStreamAsync_lifts_a_version_one_event_to_the_current_shape()

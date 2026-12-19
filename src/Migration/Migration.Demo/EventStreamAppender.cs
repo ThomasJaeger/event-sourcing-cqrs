@@ -50,16 +50,7 @@ public sealed class EventStreamAppender
             OccurredUtc: appended.OccurredUtc,
             Tenant: WellKnownTenants.Default);
 
-        return new EventEnvelope(
-            StreamId: streamId,
-            StreamVersion: streamVersion,
-            EventId: metadata.EventId,
-            EventType: appended.Event.GetType().Name,
-            EventVersion: _schemaVersions.CurrentVersionFor(appended.Event.GetType().Name),
-            Payload: appended.Event,
-            Metadata: metadata,
-            OccurredUtc: metadata.OccurredUtc,
-            GlobalPosition: 0);
+        return EventEnvelope.ForAppend(streamId, streamVersion, appended.Event, metadata, _schemaVersions);
     }
 }
 

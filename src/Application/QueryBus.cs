@@ -69,7 +69,7 @@ public sealed class QueryBus : IQueryBus
     private async Task<TResult> DispatchAsync<TResult>(
         IQuery<TResult> query, IQueryContext context, TenantId tenant, CancellationToken ct)
     {
-        using var scope = _services.CreateScope();
+        await using var scope = _services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var invoker = InvokerCache.GetOrAdd(query.GetType(), t => BuildInvoker(t, typeof(TResult)));
         var handler = sp.GetRequiredService(invoker.HandlerType);

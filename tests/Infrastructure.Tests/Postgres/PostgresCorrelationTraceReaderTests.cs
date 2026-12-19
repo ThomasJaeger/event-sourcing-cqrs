@@ -94,7 +94,7 @@ public class PostgresCorrelationTraceReaderTests : IClassFixture<PostgresFixture
         var reader = CreateReader(dataSource);
         var correlationId = Guid.NewGuid();
         var defaultTenantStream = NewStreamId();
-        var otherTenantStream = NewStreamId();
+        var otherTenantStream = NewStreamId(OtherTenant);
 
         await store.AppendAsync(defaultTenantStream, 0,
             [BuildEnvelope(defaultTenantStream, 1, new TestPayload(Guid.NewGuid(), 1m),

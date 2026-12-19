@@ -18,10 +18,9 @@ namespace EventSourcingCqrs.Demo.Seeder;
 // The seeder's composition root, named after DemoStartup in the migration demo so the two
 // runnable tools read the same way.
 //
-// It composes the write side and the read side of one process: the command bus the scenarios
-// dispatch through, and the projection catch-up waiter they use to know a scenario finished.
-// The waiter derives the projections it waits on by resolving closed event handlers from this
-// provider, so the read model registration is what makes that derivation return anything.
+// The scenarios issue commands and query the resulting order details. The catch-up
+// waiter observes the stock adjustments already committed by the seeder. A process
+// manager can write new events later, so each order waits for its own outcome.
 //
 // The event type providers are the write side's other half and are registered here for the same
 // reason the Workers host registers them: the registry resolves an event's type name on every

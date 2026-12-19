@@ -113,11 +113,12 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
         // walk runs until it faults or the host stops; a fault logs, backs off, and starts over.
         // Starting over is cheap and safe because the checkpoint is the only state that survives:
         // the next pass re-acquires every iterator and drains behind them.
+        var isReconnect = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunAsync(stoppingToken);
+                await RunAsync(isReconnect, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -127,28 +128,53 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
             {
                 _logger.LogError(
                     ex, "DynamoDB stream dispatch faulted; restarting from the stored checkpoint");
-                try
-                {
-                    await Task.Delay(_options.ReconnectBackoff, stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    return;
-                }
+            }
+
+            // A degraded pass also returns here. Pace it just like a failed
+            // walk so an unavailable stream cannot cause a tight read loop.
+            try
+            {
+                await Task.Delay(_options.ReconnectBackoff, stoppingToken);
+                isReconnect = true;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
             }
         }
     }
 
-    private async Task RunAsync(CancellationToken ct)
+    private async Task RunAsync(bool isReconnect, CancellationToken ct)
     {
-        var streamArn = await ResolveStreamArnAsync(ct);
+        string streamArn;
         var shards = new ShardWalk();
+        try
+        {
+            // Subscribe before catch-up so a write cannot fall between the
+            // drain and acquisition of a LATEST iterator.
+            streamArn = await ResolveStreamArnAsync(ct);
+            await AcquireNewShardIteratorsAsync(streamArn, shards, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // A newly created table may already serve writes while its
+            // stream is still enabling. Give it one reconnect interval
+            // to acquire LATEST before falling back to the log alone.
+            if (!isReconnect)
+            {
+                _logger.LogWarning(ex, "DynamoDB Streams not ready for {Table}. Retrying discovery.",
+                    _storeOptions.TableName);
+                return;
+            }
 
-        // Iterators before the drain, closing the window the header names. Acquiring returns true
-        // because every new iterator owes a drain, and the first pass owes the catch-up drain
-        // regardless: everything written while this process was down sits below every LATEST point
-        // the walk just took.
-        await AcquireNewShardIteratorsAsync(streamArn, shards, ct);
+            // Discovery can fail while the durable log is still available.
+            // Catch up once, then rediscover after the reconnect backoff.
+            _logger.LogError(ex,
+                "DynamoDB Streams unavailable for {Table}. Draining the log from the saved checkpoint.",
+                _storeOptions.TableName);
+            await DrainAsync(ct);
+            return;
+        }
         await DrainAsync(ct);
 
         var sinceRefresh = Stopwatch.StartNew();
@@ -229,24 +255,27 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
     // service holds no IAmazonDynamoDB, and ListStreams takes a table name.
     private async Task<string> ResolveStreamArnAsync(CancellationToken ct)
     {
-        var listed = await _streams.ListStreamsAsync(
-            new ListStreamsRequest { TableName = _storeOptions.TableName }, ct);
+        // Disabled streams remain listed. The enabled one can appear on a later page.
+        return await DynamoDbStreamDiscovery.FindEnabledAsync(ReadStreamPageAsync, IsEnabledAsync, ct)
+            ?? throw new InvalidOperationException($"Table '{_storeOptions.TableName}' has no enabled stream.");
+    }
 
-        foreach (var summary in listed.Streams)
+    private async Task<DynamoDbStreamPage> ReadStreamPageAsync(string? after, CancellationToken ct)
+    {
+        var response = await _streams.ListStreamsAsync(new ListStreamsRequest
         {
-            var described = await _streams.DescribeStreamAsync(
-                new DescribeStreamRequest { StreamArn = summary.StreamArn }, ct);
-            if (described.StreamDescription.StreamStatus == StreamStatus.ENABLED)
-            {
-                return summary.StreamArn;
-            }
-        }
+            TableName = _storeOptions.TableName,
+            ExclusiveStartStreamArn = after,
+        }, ct);
+        return new DynamoDbStreamPage(
+            response.Streams?.Select(s => s.StreamArn).ToArray() ?? [], response.LastEvaluatedStreamArn);
+    }
 
-        // A table keeps its disabled streams, so an absent enabled one means the table was
-        // provisioned without a stream. That is a composition defect, not a transient fault.
-        throw new InvalidOperationException(
-            $"Table '{_storeOptions.TableName}' has no enabled stream. " +
-            $"DynamoDbTableProvisioner enables one on create; the table predates it or was made elsewhere.");
+    private async Task<bool> IsEnabledAsync(string arn, CancellationToken ct)
+    {
+        var response = await _streams.DescribeStreamAsync(
+            new DescribeStreamRequest { StreamArn = arn }, ct);
+        return response.StreamDescription.StreamStatus == StreamStatus.ENABLED;
     }
 
     // Adds an iterator for every shard the walk does not already hold and has not retired. Returns
@@ -257,7 +286,7 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
         shards.NeedsDiscovery = false;
         var acquired = false;
 
-        await foreach (var shardId in DynamoDbShardDiscovery.ReadAllAsync(
+        await foreach (var shardId in DynamoDbStreamDiscovery.ReadAllAsync(
             (after, token) => ReadShardPageAsync(streamArn, after, token), ct))
         {
             if (!shards.ShouldAcquire(shardId))
@@ -277,10 +306,13 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
             acquired = true;
         }
 
+        if (shards.Iterators.Count == 0)
+            throw new InvalidOperationException($"DynamoDB stream '{streamArn}' has no readable shards.");
+
         return acquired;
     }
 
-    private async Task<DynamoDbShardPage> ReadShardPageAsync(
+    private async Task<DynamoDbStreamPage> ReadShardPageAsync(
         string streamArn, string? after, CancellationToken ct)
     {
         var response = await _streams.DescribeStreamAsync(new DescribeStreamRequest
@@ -289,8 +321,8 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
             ExclusiveStartShardId = after,
         }, ct);
         var description = response.StreamDescription;
-        return new DynamoDbShardPage(
-            description.Shards.Select(s => s.ShardId).ToArray(), description.LastEvaluatedShardId);
+        return new DynamoDbStreamPage(
+            description.Shards?.Select(s => s.ShardId).ToArray() ?? [], description.LastEvaluatedShardId);
     }
 
     // Walks every live shard once. Returns whether anything arrived, which is the whole question the
@@ -318,7 +350,7 @@ public sealed class DynamoDbStreamDispatchService : BackgroundService
                 continue;
             }
 
-            woken |= page.Records.Count > 0;
+            woken |= page.Records is { Count: > 0 };
 
             if (page.NextShardIterator is null)
             {

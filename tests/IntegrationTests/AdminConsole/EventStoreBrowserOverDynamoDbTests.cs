@@ -1,13 +1,13 @@
 extern alias AdminConsoleHost;
 using System.Text.Json;
 using AdminConsoleHost::EventSourcingCqrs.Hosts.AdminConsole.Browser;
-using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 using EventSourcingCqrs.IntegrationTests.Commands;
+using EventSourcingCqrs.TestInfrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -29,18 +29,12 @@ namespace EventSourcingCqrs.IntegrationTests.AdminConsole;
 // booting the AdminConsole host under DynamoDb. The host composing this seam on its DynamoDb arm is
 // AdminConsoleProviderCompositionTests' DynamoDb case. Together they cover the done-when: the seam
 // reads DynamoDB here, and the host composes it there.
-//
-// LocalStack is pinned to 4.14.0 for the reason recorded in the repository's own instructions: the
-// latest tag exits 55 on a license check unless a token is set, and the community edition is
-// archived rather than superseded.
+
 public sealed class EventStoreBrowserOverDynamoDbTests : IAsyncLifetime
 {
     private static readonly DateTime SeedTime = new(2026, 5, 14, 12, 0, 0, DateTimeKind.Utc);
 
-    private readonly IContainer _localStack = new ContainerBuilder("localstack/localstack:4.14.0")
-        .WithPortBinding(4566, true)
-        .WithWaitStrategy(Wait.ForUnixContainer().UntilContainerIsHealthy())
-        .Build();
+    private readonly IContainer _localStack = LocalStackContainer.Create();
 
     public Task InitializeAsync() => _localStack.StartAsync();
 
@@ -49,7 +43,7 @@ public sealed class EventStoreBrowserOverDynamoDbTests : IAsyncLifetime
     [Fact]
     public async Task The_browser_reads_back_an_appended_stream_from_a_dynamodb_event_store()
     {
-        var serviceUrl = $"http://{_localStack.Hostname}:{_localStack.GetMappedPublicPort(4566)}";
+        var serviceUrl = LocalStackContainer.ServiceUrl(_localStack);
         var services = new ServiceCollection();
         services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
         services.AddDynamoDbEventStore(opts =>

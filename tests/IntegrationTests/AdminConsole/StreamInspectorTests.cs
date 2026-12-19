@@ -4,7 +4,7 @@ using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Domain.SharedKernel;
-using EventSourcingCqrs.IntegrationTests.Commands;
+using EventSourcingCqrs.TestInfrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -32,18 +32,15 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
         using var scope = _fixture.Factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
         var inspector = sp.GetRequiredService<IStreamInspector>();
-        var eventStore = sp.GetRequiredService<IEventStore>();
+        var seed = new HostEventSeed(sp, SeedTime, "integration-test-seed");
 
         var orderId = Guid.NewGuid();
         var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
-        await EventStoreSeed.AppendAsync(
-            eventStore,
-            stream,
+        await seed.AppendAsync(stream,
             [
                 new OrderDrafted(orderId, Guid.NewGuid(), SeedTime, "web"),
                 new OrderPlaced(orderId, Guid.NewGuid(), new Money(20m, Currency.USD), SeedTime.AddHours(1)),
-            ],
-            CancellationToken.None);
+            ]);
 
         var result = await inspector.InspectStreamAsync(stream.Value, CancellationToken.None);
 

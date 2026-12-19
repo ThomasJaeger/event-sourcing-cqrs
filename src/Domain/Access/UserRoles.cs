@@ -12,11 +12,9 @@ public sealed class UserRoles : AggregateRoot
     private readonly HashSet<Role> _roles = [];
 
     // Public for event-sourced rehydration. Use UserRoles.Create(...) to open a user's stream.
-    public UserRoles()
-    {
-    }
+    public UserRoles() => Roles = _roles.AsReadOnly();
 
-    public IReadOnlyCollection<Role> Roles => _roles;
+    public IReadOnlyCollection<Role> Roles { get; }
 
     // Opens a user's role stream by granting the first role. The aggregate id is the user id, so the
     // stream is one per user.
@@ -26,6 +24,7 @@ public sealed class UserRoles : AggregateRoot
         {
             throw new DomainException("Cannot assign a role to an empty user id.");
         }
+        RequireDefinedRole(role);
         var userRoles = new UserRoles();
         userRoles.Raise(new RoleAssigned(userId, role));
         return userRoles;
@@ -33,6 +32,8 @@ public sealed class UserRoles : AggregateRoot
 
     public void Assign(Role role)
     {
+        EnsureInitialized();
+        RequireDefinedRole(role);
         if (_roles.Contains(role))
         {
             throw new DomainException($"User {Id} already holds role {role}.");
@@ -42,11 +43,18 @@ public sealed class UserRoles : AggregateRoot
 
     public void Revoke(Role role)
     {
+        EnsureInitialized();
         if (!_roles.Contains(role))
         {
             throw new DomainException($"User {Id} does not hold role {role}.");
         }
         Raise(new RoleRevoked(Id, role));
+    }
+
+    private static void RequireDefinedRole(Role role)
+    {
+        if (!Enum.IsDefined(role))
+            throw new DomainException("Cannot assign an undefined role.");
     }
 
     protected override void Apply(IDomainEvent @event)

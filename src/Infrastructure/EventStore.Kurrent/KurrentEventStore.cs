@@ -55,13 +55,14 @@ public sealed class KurrentEventStore : IEventStore
         IReadOnlyList<EventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
 
-        var data = events.Select(e => ToEventData(_registry.NameFor(e.Payload.GetType()), e));
+        // Validate and serialize the entire batch before opening the write.
+        var data = batch.Select(e => ToEventData(_registry.NameForAppend(e, _pipeline), e)).ToArray();
         try
         {
             await _client.AppendToStreamAsync(
@@ -105,13 +106,13 @@ public sealed class KurrentEventStore : IEventStore
         IReadOnlyList<ProcessManagerEventEnvelope> events,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(events);
-        if (events.Count == 0)
+        var batch = EventAppend.Prepare(streamId, expectedVersion, events);
+        if (batch.Length == 0)
         {
             return;
         }
 
-        var data = events.Select(e => ToEventData(_pmRegistry.NameFor(e.Payload.GetType()), e));
+        var data = batch.Select(e => ToEventData(_pmRegistry.NameFor(e.Payload.GetType()), e)).ToArray();
         try
         {
             await _client.AppendToStreamAsync(

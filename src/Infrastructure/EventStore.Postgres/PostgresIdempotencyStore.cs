@@ -22,7 +22,7 @@ public sealed class PostgresIdempotencyStore : IIdempotencyStore
 
     public async Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText =
@@ -37,7 +37,7 @@ public sealed class PostgresIdempotencyStore : IIdempotencyStore
     public async Task<bool> TryRecordAsync(
         TenantId tenant, string idempotencyKey, string commandType, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        IdempotencyKeys.RequireValid(idempotencyKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(commandType);
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var cmd = connection.CreateCommand();

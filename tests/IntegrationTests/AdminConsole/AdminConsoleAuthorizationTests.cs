@@ -20,7 +20,7 @@ public class AdminConsoleAuthorizationTests
                 .UseSetting("READ_MODEL_CONNECTION_STRING", "Host=localhost;Database=unused;Username=u;Password=p")
                 .UseSetting("EVENT_STORE_CONNECTION_STRING", "Host=localhost;Database=unused;Username=u;Password=p"));
         using var client = factory.CreateClient(
-            new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
         using var response = await client.GetAsync("/console.css");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.MediaType.Should().Be("text/css");
@@ -42,7 +42,7 @@ public class AdminConsoleAuthorizationTests
                 .UseSetting("READ_MODEL_CONNECTION_STRING", "Host=localhost;Database=unused;Username=u;Password=p")
                 .UseSetting("EVENT_STORE_CONNECTION_STRING", "Host=localhost;Database=unused;Username=u;Password=p"));
         using var client = factory.CreateClient(
-            new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
 
         var response = await client.GetAsync(path);
 

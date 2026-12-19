@@ -52,6 +52,9 @@ internal sealed class RecordingStreamsDecorator : AmazonDynamoDBStreamsClient
 {
     private readonly IAmazonDynamoDBStreams _inner;
     private readonly DispatchObservationLog _log;
+    private readonly TaskCompletionSource _firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task FirstRead => _firstRead.Task;
 
     public RecordingStreamsDecorator(IAmazonDynamoDBStreams inner, DispatchObservationLog log)
         : base(
@@ -86,9 +89,10 @@ internal sealed class RecordingStreamsDecorator : AmazonDynamoDBStreamsClient
         GetRecordsRequest request, CancellationToken cancellationToken = default)
     {
         var page = await _inner.GetRecordsAsync(request, cancellationToken);
-        _log.Record(page.Records.Count > 0
+        _log.Record(page.Records is { Count: > 0 }
             ? DispatchObservation.RecordsReturned
             : DispatchObservation.RecordsEmpty);
+        _firstRead.TrySetResult();
         return page;
     }
 }
@@ -106,6 +110,9 @@ internal sealed class RecordingStreamsDecorator : AmazonDynamoDBStreamsClient
 internal sealed class FaultingStreamsDecorator : AmazonDynamoDBStreamsClient
 {
     private readonly IAmazonDynamoDBStreams _inner;
+    private readonly TaskCompletionSource _attempted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task GetRecordsAttempted => _attempted.Task;
 
     public FaultingStreamsDecorator(IAmazonDynamoDBStreams inner)
         : base(
@@ -131,7 +138,10 @@ internal sealed class FaultingStreamsDecorator : AmazonDynamoDBStreamsClient
 
     public override Task<GetRecordsResponse> GetRecordsAsync(
         GetRecordsRequest request, CancellationToken cancellationToken = default)
-        => throw new AmazonDynamoDBStreamsException("The stream is unavailable.");
+    {
+        _attempted.TrySetResult();
+        throw new AmazonDynamoDBStreamsException("The stream is unavailable.");
+    }
 }
 
 // Counts reads of the event feed, so a fact can say how many drains ran. The drain is the only
