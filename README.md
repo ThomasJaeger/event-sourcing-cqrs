@@ -3,11 +3,22 @@
 Companion code for the book *Event Sourcing & CQRS: A Comprehensive and Practical Guide to
 Deeper Insights in Your Software Solutions* by Thomas Jaeger.
 
-The book describes the code tagged `v1.0.0`. Development continues on `main`. You can
-clone, run, and adapt this production-grade reference implementation for commercial services.
+**[v1.1.0](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.1.0) is the current release.**
+[Download the source](https://github.com/ThomasJaeger/event-sourcing-cqrs/archive/refs/tags/v1.1.0.zip)
+or follow the [setup instructions](#running-it). You can clone, run, and adapt this
+production-grade reference implementation for commercial services.
 
-## Reliability improvements on main
+To follow the book against its original code, use the
+[v1.0.0 tag](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.0.0).
+Development continues on `main`.
 
+## What's new in v1.1.0
+
+- **Exploring order history.** With PostgreSQL as the event store, compare two
+  versions of an order in the Orders workspace. In the Operations console, replay
+  that order, inspect the original events, and trace related inventory and payment activity.
+- **Signing in.** Web and AdminConsole now require an operator password. Both hosts
+  limit login attempts and issue separate cookies.
 - **Saving and replaying events.** All four event stores reject gaps in stream versions,
   mismatched tenants, and new aggregate events labelled with an old schema. Aggregates
   and process managers keep pending events until the store confirms the write. If a
@@ -30,13 +41,13 @@ and [ADR 0057](docs/adr/0057-append-integrity-and-recovery.md) for the reasoning
 these changes. Before adapting the code, review the [decisions for another
 industry](docs/production-readiness.md#decisions-for-another-industry).
 
-**Upgrading an existing deployment?** Follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
-before restarting any host. PostgreSQL migration `0030` applies to every deployment.
-SQL Server event stores also require migration `0007`.
+**Upgrading from v1.0.0?** Read the [upgrade instructions](#upgrading-an-existing-deployment)
+before starting the new hosts. Every deployment needs PostgreSQL migrations `0029`
+and `0030`. SQL Server event stores also need migration `0007`.
 
 ## Workspaces
 
-The current application on `main` has two workspaces.
+The application has two workspaces.
 
 **Orders workspace.** Create and manage orders, review inventory, and follow an order's history.
 
@@ -278,23 +289,26 @@ while the stream is unavailable. See [operating the system](docs/production-read
 
 ### Upgrading an existing deployment
 
-Stop old Web, API, Workers, AdminConsole, and seeder processes before installing this revision.
-Old Web instances still permit passwordless login; old AdminConsole instances rebuild without
-coordinating with live projections. Configure the operator password hash and restart only upgraded
-hosts before reopening traffic or rebuild operations.
+Follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
+to rehearse the upgrade and back up the event store and its companion data together.
+Stop all v1.0.0 Web, API, Workers, AdminConsole, and seeder processes. The old Web host
+permits passwordless login, and the old AdminConsole can rebuild a projection while
+live handlers are updating it. Configure `OperatorAuthentication__PasswordHash` for
+Web and AdminConsole as described in [Running it](#running-it).
 
-Start one upgraded Workers instance to apply PostgreSQL migration **0030** for every provider
-and SQL Server migration **0007** when SQL Server stores events. The first widens customer
-lifetime totals. The second rebuilds the receipt key index to distinguish exact UTF-8 bytes.
-Check old receipts and scheduled commands for character conversion losses before replaying
-ambiguous retries. See the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
-for backup, preflight and recovery steps.
+Start one v1.1.0 Workers instance first. It applies any pending migrations and begins
+processing work. Verify the migrations and read models before starting the remaining hosts.
 
-Inventory creation now uses an authoritative SKU registry in the shared PostgreSQL companion
-database; old binaries bypass that registry. The normal Workers migration run installs migration
-0029 there for every event-store provider. The first inventory creation backfills the registry from
-authoritative events under a database lock. Conflicting historical mappings stop initialization and
-require operator reconciliation.
+| Migration | Applies to | What changes |
+| --- | --- | --- |
+| [PostgreSQL 0029](migrations/0029_create_inventory_sku_registry.sql) | All providers | Records which inventory ID owns a SKU in each tenant. |
+| [PostgreSQL 0030](migrations/0030_widen_customer_lifetime_value.sql) | All providers | Widens the column that holds a customer's lifetime purchase total. |
+| [SQL Server 0007](migrations/sqlserver/0007_exact_idempotency_keys.sql) | SQL Server event stores | Rebuilds the receipt index to compare exact UTF-8 key bytes. |
+
+The first inventory creation backfills the SKU registry from authoritative events under a
+database lock. Conflicting historical mappings stop initialization and require operator
+reconciliation. On SQL Server, check old receipts and scheduled commands for character
+conversion losses before retrying a command. The migration cannot recover lost characters.
 
 A SKU claim survives an uncertain or failed event append. Retry with the same tenant, SKU, and
 inventory ID; changing the ID is a conflicting creation. The `write_side` schema is durable write-side

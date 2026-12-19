@@ -49,10 +49,13 @@ to new writes. Upgrading cannot reconstruct missing history or correct past deci
 3. **Quiesce the deployment.** Drain traffic, stop old API, Web, Workers, AdminConsole and
    seeder instances, and take a coordinated recovery point. Allow time, disk and transaction
    log space for the SQL Server clustered key rebuild. Retain the old binaries with the backup.
-4. **Run one upgraded Workers instance.** It installs [PostgreSQL 0030](../migrations/0030_widen_customer_lifetime_value.sql)
-   for every provider and [SQL Server 0007](../migrations/sqlserver/0007_exact_idempotency_keys.sql)
-   for SQL Server event stores. Workers begins processing after migration. Review pending work
-   before starting it. Check the migration logs and verify the next startup has nothing pending.
+4. **Run one upgraded Workers instance.** When upgrading from v1.0.0, configure the
+   [operator password hash](../README.md#running-it) for Web and AdminConsole. Workers applies
+   [PostgreSQL 0029](../migrations/0029_create_inventory_sku_registry.sql) and
+   [0030](../migrations/0030_widen_customer_lifetime_value.sql) for every provider and
+   [SQL Server 0007](../migrations/sqlserver/0007_exact_idempotency_keys.sql) for SQL Server
+   event stores. Workers begins processing after migration. Review pending work before starting
+   it. Check the migration logs and verify the next startup has nothing pending.
 5. **Verify before reopening traffic.** Check the expected tenant, stream tail and read model
    for a known transaction. Retry the same logical command with its original key and verify a
    single effect. Confirm both scheduled work and the event feed make progress. Roll out the
