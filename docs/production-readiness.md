@@ -36,6 +36,12 @@ to new writes. Upgrading cannot reconstruct missing history or correct past deci
 
 ## Upgrading a running system
 
+Version 1.2.0 uses the same migrations and stored event formats as v1.1.0.
+If v1.1.0 is already deployed, keep the password hash and database settings.
+The [host upgrade notes](../README.md#upgrading-an-existing-deployment) explain
+how to enable and verify the link from Web to AdminConsole. The schema changes
+below apply to installations coming from v1.0.0.
+
 1. **Rehearse on a restored copy.** Back up the event store and its companion state together.
    Include the PostgreSQL `write_side` SKU registry, read models and checkpoints, command
    receipts, scheduled commands, outbox and quarantine tables where applicable. KurrentDB and
@@ -151,6 +157,79 @@ the workflow's follow-up writes, then ran all three scenarios twice. The feed dr
 without quarantine, and restarting Workers left the event count unchanged. These
 checks establish behavior under the exercised faults. Set throughput and recovery
 targets against the real workload and deployment.
+
+## Architecture priorities
+
+These are proposed changes for deployments that need stronger guarantees. Each
+has a test that an adopter can run before relying on it.
+
+### 1. Detect conflicting retries
+
+[Command deduplication](../src/Application/Pipelines/IdempotencyBehavior.cs) looks
+up a tenant and key before invoking a handler. A caller can reuse a key with a
+different target or amount and receive success for a change that never happened.
+The [stream receipt](adr/0055-command-and-workflow-recovery.md) protects the
+original aggregate during recovery. A different aggregate has its own stream.
+
+For clients that cannot guarantee key reuse rules, bind each key to the actor,
+command type, target and normalized business inputs. Decide who owns the key
+before allowing concurrent work on different streams. Preserve the association
+with the committed effect so cache repair can distinguish a retry from a conflict.
+Exclude transport values such as the time of the retry.
+
+**Acceptance test.** Submit the same adjustment twice, then change the quantity
+and the target separately. The identical retry must have one effect. Each changed
+request must return a conflict. Repeat with concurrent first submissions and
+after an interruption between append and cache update. A second tenant can use
+the same key independently.
+
+### 2. Bound the work behind an inspector page
+
+The [event list](../src/Hosts/AdminConsole/Components/Browser/StreamEvents.razor)
+displays eight events at a time. The [inspector](../src/Hosts/AdminConsole/Browser/StreamInspector.cs)
+reads from the start of the stream and serializes every payload before displaying
+the first page. The 500-event limit applies to order reconstruction. It leaves
+the initial read and serialization unbounded.
+
+Add a version range and captured upper version to the inspection read path.
+Load payloads on demand and keep full replay available to the aggregate repository.
+The [bounded PostgreSQL history reader](../src/Infrastructure/EventStore.Postgres/PostgresBoundedEventStreamReader.cs)
+already shows how to fetch one extra row to detect another page.
+
+**Acceptance test.** Open the last page of a long stream, append an event, then
+page backwards. Verify stable versions without omissions or repeats. Record rows
+read, response bytes and peak memory at two different stream lengths. Check the
+work per page stays within a fixed budget on each supported provider.
+
+### 3. Distinguish a quiet system from a blocked worker
+
+[Projection status](../src/Projections/Infrastructure/ProjectionLagReader.cs)
+reports the distance between a checkpoint and the global head. A projection
+can ignore events. Meanwhile, one [failed outbox event](../src/Infrastructure/EventStore.Postgres/OutboxProcessor.cs)
+can hold up later positions for every tenant on that database.
+
+Expose the oldest pending dispatch age, overdue scheduled work, quarantine
+count and last successful consumer progress to operators. Keep the ordered
+dispatch rule intact. Use the age of eligible work to decide when to alert.
+
+**Acceptance test.** Leave an idle deployment running, then hold one eligible
+event in retry while another tenant writes. Only the second case should alarm.
+Recover the failed position and verify both tenants catch up without advancing
+a checkpoint by hand.
+
+### 4. Keep event readers in sync across hosts
+
+[Api](../src/Hosts/Api/Program.cs), [Workers](../src/Hosts/Workers/WorkersHostFactory.cs)
+and [AdminConsole](../src/Hosts/AdminConsole/Program.cs) each register aggregate
+event types and upcasters. A schema change can reach one host before the other
+two. A shared registration function for the aggregate schema would keep these
+lists together while leaving transport, provider and process-manager choices
+in the individual hosts.
+
+**Acceptance test.** Load the same historical fixtures through each host's
+registered pipeline. Compare storage names, current versions and interpreted
+values, including the version 1 order draft. Keep process-manager events in
+their separate registry.
 
 ## Decisions for another industry
 

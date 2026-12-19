@@ -3,8 +3,8 @@
 Companion code for the book *Event Sourcing & CQRS: A Comprehensive and Practical Guide to
 Deeper Insights in Your Software Solutions* by Thomas Jaeger.
 
-**[v1.1.0](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.1.0) is the current release.**
-[Download the source](https://github.com/ThomasJaeger/event-sourcing-cqrs/archive/refs/tags/v1.1.0.zip)
+**[v1.2.0](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.2.0) is the current release.**
+[Download the source](https://github.com/ThomasJaeger/event-sourcing-cqrs/archive/refs/tags/v1.2.0.zip)
 or follow the [setup instructions](#running-it). You can clone, run, and adapt this
 production-grade reference implementation for commercial services.
 
@@ -12,44 +12,31 @@ To follow the book against its original code, use the
 [v1.0.0 tag](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.0.0).
 Development continues on `main`.
 
-## What's new in v1.1.0
+## What's new in v1.2.0
 
-- **Exploring order history.** With PostgreSQL as the event store, compare two
-  versions of an order in the Orders workspace. In the Operations console, replay
-  that order, inspect the original events, and trace related inventory and payment activity.
-- **Signing in.** Web and AdminConsole now require an operator password. Both hosts
-  limit login attempts and issue separate cookies.
-- **Saving and replaying events.** All four event stores reject gaps in stream versions,
-  mismatched tenants, and new aggregate events labelled with an old schema. Aggregates
-  and process managers keep pending events until the store confirms the write. If a
-  snapshot is ahead of the stored history, the repository replays the stream.
-- **Fulfilling orders.** When an order has several lines for the same SKU, the
-  fulfillment process reserves them in sequence. A worker can retry a reservation
-  conflict without cancelling an otherwise valid order.
-- **Recovering after an outage.** If DynamoDB Streams is unavailable, Workers can
-  catch up from the event log using its saved checkpoint. PostgreSQL listeners release
-  their connections when a subscription fails so retries can use the pool.
-- **Storing retry keys and totals.** SQL Server now distinguishes keys that differ
-  by case, Unicode characters, or trailing spaces. PostgreSQL can store a customer's
-  lifetime purchases even when their sum exceeds the limit for a single order.
-- **Diagnosing API errors.** Missing or unreadable command and query payloads return
-  HTTP 400. Unexpected failures return a trace ID that operators can look up in the
-  server logs.
+Why did a $29.97 order get cancelled when the payment was authorized? Follow the
+[five-minute PostgreSQL demo](docs/event-sourcing-demo-guide.md) from the order list
+to the failed inventory reservation and the voided payment authorization.
 
-See the [failures and regression tests](docs/production-readiness.md#what-the-review-changed)
-and [ADR 0057](docs/adr/0057-append-integrity-and-recovery.md) for the reasoning behind
-these changes. Before adapting the code, review the [decisions for another
-industry](docs/production-readiness.md#decisions-for-another-industry).
+- **Orders** now has status filters, ID search and an interactive history preview.
+  Compare the selected change with the previous step, then open the same tenant and
+  version in Admin if you have access.
+- **Operations** shows the change, metadata and interpreted JSON for an order event.
+  Switch between workflow milestones and every recorded event. Audit shows the
+  stored documents. Rebuilding a view requires a separate confirmation.
+- **Both applications** share responsive navigation, keyboard controls and locally
+  served styles. Order entry shows USD prices and the total before placement.
+  Cancelling an order now asks for a reason and confirmation.
 
-**Upgrading from v1.0.0?** Read the [upgrade instructions](#upgrading-an-existing-deployment)
-before starting the new hosts. Every deployment needs PostgreSQL migrations `0029`
-and `0030`. SQL Server event stores also need migration `0007`.
+**Upgrading from v1.1.0 requires no new database migration.** See the
+[upgrade instructions](#upgrading-an-existing-deployment) for the optional Admin link
+and the steps for older deployments.
+
+[Release verification](#verifying-v120) ·
+[Production considerations](docs/production-readiness.md#architecture-priorities) ·
+[Previous release](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.1.0)
 
 ## Workspaces
-
-The screens below show the interface in this checkout. The
-[v1.1.0 release](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.1.0)
-retains its original interface.
 
 **Orders workspace** · Filter recent orders by status or search the loaded page by ID.
 Select a row to see how the order changed at each step. Choose **Compare two steps**
@@ -153,8 +140,8 @@ Enter a password of 16 to 1024 characters at the prompt, then put the emitted ha
 in a command-line argument or configuration; configuration holds its salted ASP.NET Core Identity
 hash. The hashing command exits without starting the host or opening database connections.
 
-The `/login` form requires that password in every environment. Upgrading invalidates cookies from
-the former passwordless login, requiring operators to sign in again. Login attempts are limited to ten
+The `/login` form requires that password in every environment. Operators upgrading from
+the passwordless v1.0.0 login must sign in again. Login attempts are limited to ten
 per minute per remote address per host instance, in both Web and AdminConsole. Deployments behind a proxy share the proxy's address
 unless trusted forwarding is configured by the operator; the application does not trust arbitrary
 forwarded-address headers.
@@ -305,6 +292,13 @@ while the stream is unavailable. See [operating the system](docs/production-read
 
 ### Upgrading an existing deployment
 
+**From v1.1.0**, keep the existing database schemas and operator password hash.
+Deploy the v1.2.0 Api, Web and AdminConsole hosts together. To enable **Inspect in Admin**,
+set `ADMIN_CONSOLE_BASE_URL` on Web to the console's public HTTPS base URL.
+The link is optional. Verify it with an authorized account by selecting an order
+version and checking the tenant and version in Admin. Each host retains its own login.
+
+**From v1.0.0**, apply the changes introduced in v1.1.0 as part of the upgrade.
 Follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
 to rehearse the upgrade and back up the event store and its companion data together.
 Stop all v1.0.0 Web, API, Workers, AdminConsole, and seeder processes. The old Web host
@@ -312,7 +306,7 @@ permits passwordless login, and the old AdminConsole can rebuild a projection wh
 live handlers are updating it. Configure `OperatorAuthentication__PasswordHash` for
 Web and AdminConsole as described in [Running it](#running-it).
 
-Start one v1.1.0 Workers instance first. It applies any pending migrations and begins
+Start one v1.2.0 Workers instance first. It applies any pending migrations and begins
 processing work. Verify the migrations and read models before starting the remaining hosts.
 
 | Migration | Applies to | What changes |
@@ -410,6 +404,24 @@ docker build -t "$ESRCQ_LOCALSTACK_IMAGE" docker/localstack
 
 The tests and Compose both honor this setting. Unset it to use the upstream image.
 Other test images and NuGet packages still need to be available.
+
+### Verifying v1.2.0
+
+The [release verification report](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.2.0/verification-v1.2.0.json)
+identifies the commit, test totals by assembly, environments and additional checks.
+To reproduce the suite, start with a clean copy of the v1.2.0 source. Prepare
+Docker and the LocalStack image as described above, then run these commands.
+
+```sh
+dotnet restore EventSourcingCqrs.slnx
+dotnet build EventSourcingCqrs.slnx -c Release --no-restore
+dotnet test EventSourcingCqrs.slnx -c Release --no-build --logger trx --results-directory TestResults
+```
+
+Check each result file for failed or skipped tests. The event-store contract cases
+run inside the infrastructure suite against PostgreSQL, SQL Server, KurrentDB and
+DynamoDB on LocalStack. For the interactive checks, use a disposable PostgreSQL
+database and the [demo walkthrough](docs/event-sourcing-demo-guide.md).
 
 ### Styling the workspaces
 
