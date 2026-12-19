@@ -212,6 +212,49 @@ public class CorrelationIdTracerTests : BunitContext
         cut.FindAll("pre").Should().BeEmpty();
     }
 
+    [Fact]
+    public void Milestones_keep_the_failure_reason_and_unknown_steps_and_all_events_preserve_original_order()
+    {
+        var rows = new[]
+        {
+            Row(),
+            Row(kind: TracedEventKind.ProcessManager, eventType: "OrderFulfillmentStarted"),
+            Row(kind: TracedEventKind.ProcessManager, eventType: "ReservationFailed",
+                payloadJson: """{"reason":"No stock for NOTEBOOK"}"""),
+            Row(kind: TracedEventKind.ProcessManager, eventType: "NewWorkflowStep"),
+            Row(eventType: "OrderCancelled")
+        };
+        Services.AddSingleton<ICorrelationTracer>(new StubTracer(Found(rows)));
+        var cut = Render<CorrelationIdTracer>();
+        Trace(cut, AnyCorrelationId.ToString());
+
+        cut.FindAll("li.workflow-event").Select(e => e.GetAttribute("data-event-type"))
+            .Should().Equal("OrderPlaced", "ReservationFailed", "NewWorkflowStep", "OrderCancelled");
+        cut.Find(".reason").TextContent.Should().Be("No stock for NOTEBOOK");
+        cut.FindAll(".workflow-options button").Last().Click();
+        cut.FindAll("li.workflow-event").Select(e => e.GetAttribute("data-event-type"))
+            .Should().Equal(rows.Select(e => e.EventType));
+        cut.FindAll(".workflow-event [href^='/streams?']").Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_partial_or_cross_tenant_trace_always_shows_every_row(bool truncated)
+    {
+        var tenant = truncated ? WellKnownTenants.Default : TenantId.From(Guid.NewGuid());
+        var view = Found(Row(),
+            Row(kind: TracedEventKind.ProcessManager, eventType: "OrderFulfillmentStarted", tenant: tenant),
+            Row(eventType: "OrderCancelled")) with { Truncated = truncated };
+        Services.AddSingleton<ICorrelationTracer>(new StubTracer(view));
+        var cut = Render<CorrelationIdTracer>();
+        Trace(cut, AnyCorrelationId.ToString());
+
+        cut.FindAll(".workflow-options").Should().BeEmpty();
+        cut.FindAll("li.workflow-event").Should().HaveCount(3);
+        cut.Find("[role=alert]").TextContent.Should().Contain(truncated ? "cap" : "multiple tenants");
+    }
+
     private static void Trace(IRenderedComponent<CorrelationIdTracer> cut, string input)
     {
         cut.Find("input").Change(input);

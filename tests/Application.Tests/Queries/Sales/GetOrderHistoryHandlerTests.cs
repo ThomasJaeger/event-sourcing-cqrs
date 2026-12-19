@@ -39,7 +39,17 @@ public sealed class GetOrderHistoryHandlerTests
         var result = await handler.HandleAsync(new GetOrderHistory(OrderId), CancellationToken.None);
 
         if (role == Role.Customer && !isOwner) result.Should().BeNull();
-        else result!.OrderId.Should().Be(OrderId);
+        else
+        {
+            result!.OrderId.Should().Be(OrderId);
+            if (role == Role.Admin)
+                result.InspectionStreamId.Should().Be(StreamId.ForAggregate<Order>(Tenant, OrderId).Value);
+            else
+            {
+                result.InspectionStreamId.Should().BeNull();
+                JsonSerializer.Serialize(result, JsonSerializerOptions.Web).Should().NotContain("inspectionStreamId");
+            }
+        }
         source.Streams.Should().OnlyContain(id => id == StreamId.ForAggregate<Order>(Tenant, OrderId));
     }
 

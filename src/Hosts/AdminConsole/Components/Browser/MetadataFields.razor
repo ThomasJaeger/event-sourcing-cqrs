@@ -1,0 +1,15 @@
+@using EventSourcingCqrs.Domain.Abstractions
+
+<dl class="event-facts metadata-fields">
+    <dt>Event ID</dt><dd><CopyValue Value="@Metadata.EventId.ToString()" Label="event ID" /></dd>
+    <dt>Correlation ID</dt><dd><CopyValue Value="@Metadata.CorrelationId.ToString()" Label="correlation ID" /></dd>
+    <dt>Causation ID</dt><dd><CopyValue Value="@Metadata.CausationId.ToString()" Label="causation ID" /></dd>
+    <dt>Recorded actor</dt><dd class="mono">@(Metadata.ActorId == Guid.Empty ? "System or not recorded" : Metadata.ActorId.ToString())</dd>
+    <dt>Source</dt><dd>@Metadata.Source</dd>
+    <dt>Occurred</dt><dd>@Metadata.OccurredUtc.ToString("u")</dd>
+    <dt>Tenant</dt><dd class="mono">@Metadata.Tenant.Value</dd>
+</dl>
+
+@code {
+    [Parameter, EditorRequired] public EventMetadata Metadata { get; set; } = null!;
+}

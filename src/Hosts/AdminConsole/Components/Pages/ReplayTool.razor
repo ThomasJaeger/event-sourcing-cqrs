@@ -5,73 +5,65 @@
 
 <PageTitle>Replay Tool</PageTitle>
 
-<h1 class="mb-3 break-words text-3xl font-bold tracking-tight text-slate-900">Replay Tool</h1>
-
-@if (running)
-{
-    <p role="status" class="rounded-lg border border-teal-200 bg-teal-50 p-5 text-teal-900">Rebuild in progress for tenant <span class="break-all font-mono">@target!.Value</span>. Wait for the result before starting another rebuild.</p>
-}
-else if (succeeded)
-{
-    <p role="status" class="rounded-lg border border-teal-200 bg-teal-50 p-5 text-teal-900">Rebuild complete. The order-throughput read model for the tenant was rebuilt.</p>
-    <button type="button" @onclick="OnReset"
-            class="mt-4 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-        Start another rebuild
-    </button>
-}
-else if (failed)
-{
-    <p role="alert" class="rounded-lg border border-red-200 bg-red-50 p-5 text-red-800">Rebuild failed. The order-throughput read model may be incomplete. Rerun the rebuild to restore it.</p>
-    <button type="button" @onclick="OnReset"
-            class="mt-4 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-        Try again
-    </button>
-}
-else if (confirming)
-{
-    <div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <p class="mb-5 max-w-3xl text-sm leading-6 text-slate-600">
-            Confirm: rebuild the order-throughput read model for tenant <span class="break-all font-mono">@target!.Value</span>. This resets the
-            tenant's buckets and replays its events; every other tenant and the global checkpoint are left
-            untouched.
-        </p>
-        <button type="button" @onclick="OnConfirmAsync"
-                class="rounded-lg bg-red-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600">
-            Confirm rebuild
-        </button>
-        <button type="button" @onclick="OnCancel"
-                class="ml-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-            Cancel
-        </button>
+<header class="page-heading">
+    <div>
+        <h1>Rebuild order throughput</h1>
+        <p class="description">Reset and replay one tenant’s order-throughput read model.</p>
     </div>
-}
-else
-{
-    <div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <p class="mb-5 max-w-3xl text-sm leading-6 text-slate-600">
-            Rebuild the order-throughput read model for one tenant by replaying that tenant's events. The
-            rebuild clears only the named tenant's buckets and leaves every other tenant and the shared
-            global checkpoint untouched.
-        </p>
+</header>
 
+<section class="panel inset rebuild-panel" aria-label="Rebuild order throughput">
+    @if (running)
+    {
+        <p role="status" class="notice">Rebuild in progress for tenant <span class="mono">@target!.Value</span>. Wait for the result before starting another rebuild.</p>
+    }
+    else if (succeeded)
+    {
+        <p role="status" class="notice">Rebuild complete. The order-throughput read model for tenant <span class="mono">@target!.Value</span> was rebuilt.</p>
+        <div class="actions mt-4">
+            <button type="button" @onclick="OnReset" class="button secondary">Start another rebuild</button>
+            <a href="/projections">Check projections</a>
+        </div>
+    }
+    else if (failed)
+    {
+        <p role="alert" class="notice">Rebuild failed. The order-throughput read model may be incomplete. Rerun the rebuild to restore it.</p>
+        <button type="button" @onclick="OnReset" class="button secondary mt-4">Try again</button>
+    }
+    else if (confirming)
+    {
+        <h2>Confirm rebuild</h2>
+        <p class="description mt-2">This will clear the throughput buckets for the following tenant and replay its events.</p>
+        <p class="notice error-note mono my-4">@target!.Value</p>
+        <p class="description mb-5">Other tenants and the global checkpoint will stay unchanged.</p>
+        <div class="actions">
+            <button type="button" @onclick="OnCancel" class="button secondary">Cancel</button>
+            <button type="button" @onclick="OnConfirmAsync" class="button danger">Confirm rebuild</button>
+        </div>
+    }
+    else
+    {
+        <h2>This action changes data</h2>
+        <p class="description mt-2 mb-5">
+            A rebuild clears the selected tenant’s throughput buckets and replays its events.
+            Other tenants and the shared global checkpoint stay unchanged.
+        </p>
         @if (validationError is not null)
         {
-            <p role="alert" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">@validationError</p>
+            <p role="alert" class="mb-4 notice">@validationError</p>
         }
-
-        <label class="block pb-4">
-            <span class="block pb-2 text-sm font-semibold text-slate-800">Tenant id</span>
-            <input @bind="tenantId"
-                   class="block w-full max-w-2xl rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm text-slate-900 shadow-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-200"
-                   placeholder="00000000-0000-0000-0000-000000000000" />
-        </label>
-
-        <button type="button" @onclick="OnRebuildClicked"
-                class="rounded-lg bg-red-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600">
-            Rebuild order-throughput
-        </button>
-    </div>
-}
+        <form @onsubmit="OnRebuildClicked" @onsubmit:preventDefault>
+            <label>Tenant ID
+                <input @bind="tenantId" class="mono" placeholder="Enter a full tenant ID" />
+            </label>
+            <div class="actions mt-5">
+                <button type="submit" class="button danger">Rebuild order-throughput…</button>
+                <span class="description">You will review the tenant before confirming.</span>
+            </div>
+        </form>
+    }
+</section>
+<p class="description mt-5">To inspect an order without changing data, <a href="/order-history">compare its history</a>.</p>
 
 @code {
     // The Replay Tool: an operator enters a target tenant id and rebuilds the order-throughput read model

@@ -1,4 +1,5 @@
 @page "/inventory"
+@attribute [Authorize]
 @using EventSourcingCqrs.Application
 @using EventSourcingCqrs.Application.Commands.Fulfillment
 @using EventSourcingCqrs.Application.Queries.Fulfillment
@@ -13,93 +14,88 @@
 
 <PageTitle>Inventory</PageTitle>
 
-<div class="ops-page">
-    <header class="ops-header">
-        <div>
-            <p class="ops-eyebrow">THE STOCKROOM</p>
-            <div class="ops-title-row"><h1>Inventory</h1><LiveBadge State="@liveness" /></div>
-            <p class="ops-intro">A place for everything. A clear view of what is available.</p>
-        </div>
-        <button id="createInventoryButton" type="button" class="ops-primary" @onclick="OpenCreateDialog"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Create Inventory</span></button>
-    </header>
-
+<header class="page-heading">
+    <div>
+        <div class="title-line"><h1>Inventory</h1><LiveBadge State="@liveness" /></div>
+        @if (rows is not null)
+        {
+            <p class="description stock-summary">
+                <span><strong>@rows.Count</strong> @(rows.Count == 1 ? "SKU" : "SKUs")</span>
+                <span><strong>@rows.Sum(row => (long)row.OnHandQuantity)</strong> on hand</span>
+                <span><strong>@rows.Sum(row => (long)row.ReservedQuantity)</strong> reserved</span>
+                <span><strong>@rows.Sum(row => (long)row.OnHandQuantity - row.ReservedQuantity)</strong> available</span>
+            </p>
+        }
+    </div>
+    <button id="createInventoryButton" type="button" class="button" @onclick="OpenCreateDialog">
+        <WorkspaceIcon Name="plus" /> Create Inventory
+    </button>
+</header>
 @if (opBadge != BadgeState.Idle)
 {
-    <div class="ops-operation" role="status">
+    <div class="actions mb-4" role="status">
         <PendingBadge State="@opBadge" Message="@opBadgeMessage" />
         @if (opBadge == BadgeState.Failed && opFailureMessage is not null)
         {
-            <p class="ops-operation-error">@opFailureMessage</p>
+            <p class="text-red-800">@opFailureMessage</p>
         }
     </div>
 }
-
 @if (rows is null)
 {
-    <p role="status" class="ops-loading">Loading your stockroom...</p>
+    <p role="status" class="panel empty">Loading inventory...</p>
+}
+else if (rows.Count == 0)
+{
+    <div class="panel empty">
+        <h2>No inventory yet.</h2>
+        <p>Use Create Inventory to register a SKU.</p>
+    </div>
 }
 else
 {
-    <section class="ops-summary" aria-labelledby="inventory-summary">
-        <div class="ops-section-heading">
-            <h2 id="inventory-summary"><span class="ops-section-number">01</span> Stock at a glance</h2>
-            <p>Totals from the inventory currently shown.</p>
+    <div class="panel">
+        <div class="table-region" role="region" aria-label="Inventory quantities" tabindex="0">
+            <table class="inventory-table">
+                <caption class="sr-only">Inventory quantities and reserved shares. Times are in UTC.</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">SKU</th>
+                        <th scope="col" class="numeric">On Hand</th>
+                        <th scope="col" class="numeric">Reserved</th>
+                        <th scope="col" class="numeric">Available</th>
+                        <th scope="col" class="order-date">Last Updated</th>
+                        <th scope="col" class="numeric">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        var share = row.OnHandQuantity > 0 ? Math.Clamp(100d * row.ReservedQuantity / row.OnHandQuantity, 0, 100) : 0;
+                        <tr @key="row.InventoryId">
+                            <td class="sku" title="@row.LastUpdatedUtc.ToString("u")">
+                                @row.Sku
+                                <span class="stock-level @(row.OnHandQuantity <= 0 ? "empty-stock" : "")"
+                                      role="img" aria-label="@($"{row.ReservedQuantity} of {row.OnHandQuantity} on-hand units reserved")">
+                                    <span style="width: @(share.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                                </span>
+                            </td>
+                            <td class="numeric" data-label="On hand">@row.OnHandQuantity</td>
+                            <td class="numeric" data-label="Reserved">@row.ReservedQuantity</td>
+                            <td class="numeric available" data-label="Available">@((long)row.OnHandQuantity - row.ReservedQuantity)</td>
+                            <td class="order-date">@row.LastUpdatedUtc.ToString("u")</td>
+                            <td class="numeric adjust-action">
+                                <button class="adjust-button button secondary" type="button" aria-label="Adjust @row.Sku"
+                                        @onclick="() => OpenAdjustDialog(row)">Adjust</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
         </div>
-        <dl class="ops-metrics">
-            <div class="ops-metric ops-metric-coral"><dt>SKUs tracked<span class="ops-metric-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 8v9l9 5 9-5V8M12 13v9M7.5 5.5l9 5"/></svg></span></dt><dd>@rows.Count</dd><dd class="ops-metric-caption">A place on the shelf</dd></div>
-            <div class="ops-metric"><dt>On hand<span class="ops-metric-dot ops-dot-violet" aria-hidden="true"></span></dt><dd>@rows.Sum(row => (long)row.OnHandQuantity)</dd><dd class="ops-metric-caption">Units recorded</dd></div>
-            <div class="ops-metric"><dt>Reserved<span class="ops-metric-dot ops-dot-coral" aria-hidden="true"></span></dt><dd>@rows.Sum(row => (long)row.ReservedQuantity)</dd><dd class="ops-metric-caption">Units held for orders</dd></div>
-            <div class="ops-metric ops-metric-lime"><dt>Unreserved<span class="ops-metric-symbol" aria-hidden="true">↗</span></dt><dd>@rows.Sum(row => (long)row.OnHandQuantity - row.ReservedQuantity)</dd><dd class="ops-metric-caption">On hand minus reserved</dd></div>
-        </dl>
-    </section>
-
-    <section class="ops-data-section" aria-labelledby="inventory-table-heading">
-        <div class="ops-section-heading">
-            <h2 id="inventory-table-heading"><span class="ops-section-number">02</span> On the shelves</h2>
-            <p>Every adjustment starts with a reason.</p>
-        </div>
-        @if (rows.Count == 0)
-        {
-            <div class="ops-empty">
-                <span class="ops-empty-icon ops-empty-coral"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 8v9l9 5 9-5V8M12 13v9M7.5 5.5l9 5"/></svg></span>
-                <h3>No inventory yet.</h3>
-                <p>Use Create Inventory to give your first SKU a place on the shelf.</p>
-            </div>
-        }
-        else
-        {
-            <div class="ops-table-card">
-                <div class="ops-stock-key"><span><i class="ops-key-free" aria-hidden="true"></i> Unreserved</span><span><i class="ops-key-reserved" aria-hidden="true"></i> Reserved</span><span class="ops-stock-key-note">Each bar shows one SKU's on-hand stock.</span></div>
-                <div class="ops-table-scroll" role="region" aria-label="Scrollable data table" tabindex="0">
-                    <table class="ops-table ops-inventory-table">
-                        <caption class="ops-sr-only">Inventory quantities and reserved shares. Recorded update times are in UTC.</caption>
-                        <thead><tr>
-                            <th scope="col">SKU</th>
-                            <th scope="col" class="ops-align-right">On Hand</th>
-                            <th scope="col" class="ops-align-right">Reserved</th>
-                            <th scope="col">Last Updated</th>
-                            <th scope="col">Actions</th>
-                        </tr></thead>
-                        <tbody>
-                        @foreach (var row in rows)
-                        {
-                            <tr>
-                                <td><div class="ops-sku"><span class="ops-row-icon ops-row-box"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 8v9l9 5 9-5V8M12 13v9M7.5 5.5l9 5"/></svg></span><span>@row.Sku</span></div><div class="ops-stock-track @(row.OnHandQuantity <= 0 ? "ops-stock-empty" : "")" role="img" aria-label="@($"{row.ReservedQuantity} of {row.OnHandQuantity} on-hand units reserved")"><span class="ops-stock-reserved" style="width: @((row.OnHandQuantity > 0 ? Math.Clamp(100d * row.ReservedQuantity / row.OnHandQuantity, 0d, 100d) : 0d).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%"></span></div></td>
-                                <td class="ops-align-right ops-quantity">@row.OnHandQuantity</td>
-                                <td class="ops-align-right"><span class="ops-reserved-count">@row.ReservedQuantity</span></td>
-                                <td class="ops-date">@row.LastUpdatedUtc.ToString("u")</td>
-                                <td><button class="adjust-button ops-adjust" type="button" @onclick="() => OpenAdjustDialog(row)">Adjust <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button></td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                </div>
-                <p class="ops-table-note"><span>Quantities reflect the last received update. Times shown in UTC.</span><span class="ops-scroll-hint">Scroll to explore <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span></p>
-            </div>
-        }
-    </section>
+    </div>
+    <p class="description stock-note">The violet bar shows the reserved share of each SKU’s on-hand stock. Times are in UTC.</p>
 }
-</div>
 
 @if (showCreateDialog)
 {

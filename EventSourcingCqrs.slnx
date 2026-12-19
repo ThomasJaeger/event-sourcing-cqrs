@@ -18,6 +18,7 @@
     <Project Path="src/Infrastructure/Versioning/Versioning.csproj" />
     <Project Path="src/Hosts/Workers/Workers.csproj" />
     <Project Path="src/Hosts/Api/Hosts.Api.csproj" />
+    <Project Path="src/Hosts/Shared/Ui/Hosts.Ui.csproj" />
     <Project Path="src/Hosts/Web/Hosts.Web.csproj" />
     <Project Path="src/Hosts/AdminConsole/Hosts.AdminConsole.csproj" />
     <Project Path="src/Migration/Migration.Demo/Migration.Demo.csproj" />

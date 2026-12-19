@@ -1,4 +1,5 @@
 @page "/admin/throughput"
+@attribute [Authorize]
 @using EventSourcingCqrs.Application
 @using EventSourcingCqrs.Application.Queries.Sales
 @using EventSourcingCqrs.Domain.Abstractions
@@ -11,12 +12,16 @@
 
 <PageTitle>Order activity</PageTitle>
 
-<div class="mb-3 flex flex-wrap items-center gap-y-2">
-    <h1 class="text-3xl font-semibold tracking-tight text-slate-950">Order activity</h1>
-    <LiveBadge State="@liveness" />
-</div>
-<p class="mb-7 text-sm leading-6 text-slate-600">Order updates per minute, with the time of the latest reported reading.</p>
-
+<header class="page-heading">
+    <div>
+        <h1>Order activity</h1>
+        <p class="description">Updates in the minute ending at the latest recorded reading.</p>
+    </div>
+    @if (!denied)
+    {
+        <div class="actions description">Subscription <LiveBadge State="@liveness" /></div>
+    }
+</header>
 @if (denied)
 {
     <p class="rounded-xl border border-red-200 bg-red-50 p-6 text-red-800">You are not authorized to view order throughput.</p>
@@ -33,17 +38,31 @@ else
     else
     {
         var ratePerMinute = reading.WindowedCount * 60.0 / OrderThroughputRate.RateWindow.TotalSeconds;
-        var ageSeconds = (int)(TimeProvider.GetUtcNow().UtcDateTime - reading.AsOfUtc).TotalSeconds;
+        var age = TimeProvider.GetUtcNow().UtcDateTime - reading.AsOfUtc;
 
-        <div class="max-w-xl rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <p class="mb-4 text-3xl font-semibold tracking-tight text-slate-950">@(ratePerMinute.ToString("0.#")) order updates/min</p>
-        <p class="text-sm text-slate-600">As of @(reading.AsOfUtc.ToString("u"))</p>
-        <p class="mt-1 text-sm text-slate-600">Updated @ageSeconds seconds ago</p>
-        </div>
+        <section class="panel inset max-w-2xl">
+            <h2>Order updates per minute</h2>
+            <p class="text-4xl font-semibold tracking-tight mt-2">@ratePerMinute.ToString("0.#")</p>
+            <dl class="reading-facts">
+                <dt>Last reading</dt><dd>@reading.AsOfUtc.ToString("dd MMM yyyy, HH:mm:ss 'UTC'")</dd>
+                <dt>Age at refresh</dt><dd>@ReadingAge(age)</dd>
+            </dl>
+            <p class="description mt-4">A connected subscription can be quiet between updates. The rate describes the last recorded window.</p>
+        </section>
     }
 }
 
 @code {
+    private static string ReadingAge(TimeSpan age) => age switch
+    {
+        { TotalSeconds: < 0 } => "Event time is ahead of the server clock",
+        { Days: > 0 } => $"{age.Days} d {age.Hours} hr",
+        { Hours: > 0 } => $"{age.Hours} hr {age.Minutes} min",
+        { Minutes: > 0 } => $"{age.Minutes} min",
+        { Seconds: 1 } => "1 second",
+        _ => $"{age.Seconds} seconds",
+    };
+
     // The rate is reported per minute against OrderThroughputRate.RateWindow explicitly, so the
     // window the page folds and the window the exit-condition test folds are the one constant.
     private IReadOnlyList<OrderThroughputRow>? rows;

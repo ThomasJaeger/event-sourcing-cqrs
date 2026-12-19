@@ -1,3 +1,4 @@
+using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Hosts.AdminConsole.Browser;
@@ -25,4 +26,8 @@ public sealed record InspectedEvent(
 
 public sealed record StreamInspectionResult(
     StreamInspectionOutcome Outcome,
-    IReadOnlyList<InspectedEvent> Events);
+    IReadOnlyList<InspectedEvent> Events)
+{
+    public OrderHistoryView? OrderHistory { get; init; }
+    public string? HistoryNotice { get; init; }
+}

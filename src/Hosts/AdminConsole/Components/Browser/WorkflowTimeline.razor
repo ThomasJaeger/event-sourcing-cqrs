@@ -1,0 +1,59 @@
+@using EventSourcingCqrs.Hosts.AdminConsole.Tracer
+
+@if (multipleTenants)
+{
+    <p class="notice mb-4" role="alert">This correlation spans multiple tenants. Review the tenant on each event.</p>
+}
+<section class="panel workflow" aria-labelledby="workflow-title">
+    <div class="panel-heading">
+        <h2 id="workflow-title">Workflow events <span class="event-count">@Trace.Events.Count</span></h2>
+        @if (milestones is not null)
+        {
+            <div class="workflow-options" role="group" aria-label="Events to display">
+                <button type="button" aria-pressed="@(summarize ? "true" : "false")" @onclick="() => summarize = true">
+                    Milestones <span>@milestones.Count</span>
+                </button>
+                <button type="button" aria-pressed="@(summarize ? "false" : "true")" @onclick="() => summarize = false">
+                    All events <span>@Trace.Events.Count</span>
+                </button>
+            </div>
+        }
+        <span class="description">Oldest first</span>
+    </div>
+    @if (summarize)
+    {
+        <p class="workflow-context description">Tenant <span class="mono">@Trace.Events[0].Metadata.Tenant.Value</span> · Choose All events to see intermediate process-manager steps.</p>
+    }
+    <ol @key="summarize" class="@(summarize ? "milestones" : null)">
+        @foreach (var entry in summarize ? milestones! : Trace.Events)
+        {
+            <WorkflowEvent Event="entry" Compact="summarize" InitiallyExpanded="@(Trace.Events.Count == 1)" />
+        }
+    </ol>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public CorrelationTraceView Trace { get; set; } = null!;
+
+    private bool multipleTenants;
+    private bool summarize;
+    private IReadOnlyList<TracedEvent>? milestones;
+
+    protected override void OnInitialized()
+    {
+        multipleTenants = Trace.Events.Select(e => e.Metadata.Tenant).Distinct().Skip(1).Any();
+        // Never summarize a partial trace or hide a cross-tenant transition.
+        if (Trace.Truncated || multipleTenants || !Trace.Events.Any(e => e.EventType == "OrderPlaced")) return;
+        var selected = Trace.Events.Where(e => !IsIntermediateStep(e)).ToArray();
+        if (selected.Length < 2 || selected.Length == Trace.Events.Count) return;
+        milestones = selected;
+        summarize = true;
+    }
+
+    // Suppress only known bookkeeping events. Keep failures and unfamiliar event types visible.
+    private static bool IsIntermediateStep(TracedEvent item) => item.Kind == TracedEventKind.ProcessManager &&
+        item.EventType is "OrderFulfillmentStarted" or "PaymentAuthorizationRecorded" or "ReservationSucceeded"
+            or "InventoryReservationsCompleted" or "OrderFulfillmentCancellationStarted" or "PaymentVoidRequested"
+            or "ShipmentSchedulingRequested" or "ShipmentDispatchRecorded" or "ShipmentDeliveryRecorded"
+            or "OrderFulfillmentCompleted";
+}

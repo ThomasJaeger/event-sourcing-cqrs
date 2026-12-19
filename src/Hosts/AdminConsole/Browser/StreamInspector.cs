@@ -1,5 +1,7 @@
 using System.Text.Json;
+using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
+using EventSourcingCqrs.Domain.Sales.Events;
 
 namespace EventSourcingCqrs.Hosts.AdminConsole.Browser;
 
@@ -50,8 +52,33 @@ public sealed class StreamInspector : IStreamInspector
             return new StreamInspectionResult(StreamInspectionOutcome.Empty, []);
         }
 
-        var events = envelopes.Select(ToInspectedEvent).ToList();
-        return new StreamInspectionResult(StreamInspectionOutcome.Found, events);
+        var events = new List<InspectedEvent>(envelopes.Count);
+        foreach (var envelope in envelopes)
+        {
+            ct.ThrowIfCancellationRequested();
+            events.Add(ToInspectedEvent(envelope));
+        }
+
+        var result = new StreamInspectionResult(StreamInspectionOutcome.Found, events);
+        if (!streamId.Value.StartsWith("order:", StringComparison.Ordinal)) return result;
+
+        // An operator must still be able to inspect a stream that cannot yield valid order states.
+        if (envelopes[0].Payload is not OrderDrafted draft || envelopes[0].StreamId != streamId)
+            return result with { HistoryNotice = "The first event does not identify a valid order draft." };
+        try
+        {
+            var history = OrderHistoryReader.Reconstruct(envelopes[0].Metadata.Tenant, draft.OrderId,
+                new EventStreamWindow(envelopes, HasMore: false), ct);
+            return result with { OrderHistory = history };
+        }
+        catch (OrderHistoryTooLongException)
+        {
+            return result with { HistoryNotice = $"State comparison is limited to {OrderHistoryReader.MaxEvents} events." };
+        }
+        catch (OrderHistoryIncompleteException)
+        {
+            return result with { HistoryNotice = "The order state could not be reconstructed from this stream." };
+        }
     }
 
     private InspectedEvent ToInspectedEvent(EventEnvelope envelope)

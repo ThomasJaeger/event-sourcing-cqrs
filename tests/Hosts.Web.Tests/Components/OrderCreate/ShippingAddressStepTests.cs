@@ -50,9 +50,9 @@ public sealed class ShippingAddressStepTests : BunitContext
     {
         var cut = Render<ShippingAddressStep>(p => p.Add(x => x.OrderId, Guid.NewGuid()));
 
-        cut.Find("#streetInput").Change("1 Main St");
-        cut.Find("#cityInput").Change("Springfield");
-        cut.Find("#postalCodeInput").Change("12345");
+        cut.Find("#streetInput").Input("1 Main St");
+        cut.Find("#cityInput").Input("Springfield");
+        cut.Find("#postalCodeInput").Input("12345");
         // Country left empty.
 
         cut.Find("button").HasAttribute("disabled").Should().BeTrue();
@@ -63,10 +63,10 @@ public sealed class ShippingAddressStepTests : BunitContext
     {
         var cut = Render<ShippingAddressStep>(p => p.Add(x => x.OrderId, Guid.NewGuid()));
 
-        cut.Find("#streetInput").Change("1 Main St");
-        cut.Find("#cityInput").Change("Springfield");
-        cut.Find("#postalCodeInput").Change("12345");
-        cut.Find("#countryInput").Change("USA");
+        cut.Find("#streetInput").Input("1 Main St");
+        cut.Find("#cityInput").Input("Springfield");
+        cut.Find("#postalCodeInput").Input("12345");
+        cut.Find("#countryInput").Input("USA");
 
         cut.Find("button").HasAttribute("disabled").Should().BeFalse();
     }
@@ -173,9 +173,9 @@ public sealed class ShippingAddressStepTests : BunitContext
 
     private static void FillAddress(IRenderedComponent<ShippingAddressStep> cut)
     {
-        cut.Find("#streetInput").Change("1 Main St");
-        cut.Find("#cityInput").Change("Springfield");
-        cut.Find("#postalCodeInput").Change("12345");
-        cut.Find("#countryInput").Change("USA");
+        cut.Find("#streetInput").Input("1 Main St");
+        cut.Find("#cityInput").Input("Springfield");
+        cut.Find("#postalCodeInput").Input("12345");
+        cut.Find("#countryInput").Input("USA");
     }
 }

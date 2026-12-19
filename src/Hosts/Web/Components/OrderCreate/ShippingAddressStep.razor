@@ -2,7 +2,7 @@
 @using EventSourcingCqrs.Application.Commands.Sales
 @using EventSourcingCqrs.Domain.SharedKernel
 
-<div>
+<form @onsubmit="HandleSubmit" @onsubmit:preventDefault>
     <h2 class="text-lg font-semibold mb-4">Shipping address</h2>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
@@ -10,48 +10,43 @@
             <label for="streetInput" class="block text-sm font-medium mb-1">Street</label>
             <input id="streetInput"
                    type="text"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                   @bind="streetInput"
+                   @bind="streetInput" @bind:event="oninput"
                    disabled="@isDispatching" />
         </div>
         <div>
             <label for="cityInput" class="block text-sm font-medium mb-1">City</label>
             <input id="cityInput"
                    type="text"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                   @bind="cityInput"
+                   @bind="cityInput" @bind:event="oninput"
                    disabled="@isDispatching" />
         </div>
         <div>
             <label for="postalCodeInput" class="block text-sm font-medium mb-1">Postal code</label>
             <input id="postalCodeInput"
                    type="text"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                   @bind="postalCodeInput"
+                   @bind="postalCodeInput" @bind:event="oninput"
                    disabled="@isDispatching" />
         </div>
         <div class="md:col-span-2">
             <label for="countryInput" class="block text-sm font-medium mb-1">Country</label>
             <input id="countryInput"
                    type="text"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                   @bind="countryInput"
+                   @bind="countryInput" @bind:event="oninput"
                    disabled="@isDispatching" />
         </div>
     </div>
 
     @if (!string.IsNullOrEmpty(failureMessage))
     {
-        <p class="text-sm text-red-600 mb-3">@failureMessage</p>
+        <p role="alert" class="text-sm text-red-700 mb-3">@failureMessage</p>
     }
 
-    <button type="button"
-            class="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-            @onclick="HandleSubmit"
+    <button type="submit"
+            class="button"
             disabled="@(!CanSubmit)">
         @(isDispatching ? "Saving..." : "Save shipping address")
     </button>
-</div>
+</form>
 
 @code {
     [Parameter, EditorRequired] public Guid OrderId { get; set; }
@@ -90,6 +85,7 @@
 
     private async Task HandleSubmit()
     {
+        if (!CanSubmit) return;
         failureMessage = null;
         isDispatching = true;
 

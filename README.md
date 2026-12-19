@@ -47,16 +47,23 @@ and `0030`. SQL Server event stores also need migration `0007`.
 
 ## Workspaces
 
-The application has two workspaces.
+The screens below show the interface in this checkout. The
+[v1.1.0 release](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.1.0)
+retains its original interface.
 
-**Orders workspace.** Create and manage orders, review inventory, and follow an order's history.
+**Orders workspace** · Filter recent orders by status or search the loaded page by ID.
+Select a row to see how the order changed at each step. Choose **Compare two steps**
+to compare the selected change with its predecessor, including the status, items,
+shipping address and total.
 
-![Orders workspace overview with order actions and business navigation](docs/ui-previews/2026-10-07-studio/business-home-desktop.png)
+![A cancelled order selected in the worklist with its five recorded steps and unchanged total](docs/ui-previews/2026-12-19/orders-desktop.png)
 
-**Operations console.** Inspect audit trails, event streams, and workflows. Compare recorded order
-versions and review projection recovery tools.
+**Operations console** · Follow **Inspect in Admin** to the selected stream version.
+Switch between the change, event metadata and interpreted JSON. Follow the workflow
+to see why a reservation failed, or use Audit to inspect the stored documents.
+Rebuilding a read model has its own confirmation screen.
 
-![Operations console overview with audit, history, tracing, and recovery tools](docs/ui-previews/2026-10-07-studio/admin-home-desktop.png)
+![The event inspector showing the transition from Placed to Cancelled at version five](docs/ui-previews/2026-12-19/admin-stream-events-desktop.png)
 
 See the [workspace gallery](docs/workspace-gallery.md) for the main screens and mobile views,
 or follow the [demo walkthrough](docs/event-sourcing-demo-guide.md) to try the workflows.
@@ -174,27 +181,35 @@ event store and for the read models, and because it seeds the bootstrap administ
 calls. Web serves the UI. The HTTP hosts use separate ports so they can run together. Web and AdminConsole require HTTPS
 for their secure cookies; configure a trusted local development certificate before starting them.
 
-Then open `https://localhost:5101/login` to sign in. The workspace at `/` links to orders,
-your orders, inventory, and throughput. Navigation stays available on each screen, and order
-and customer identifiers link to their detail views. Use Account to sign out.
+Open `https://localhost:5101/login` to sign in. The public **Guide** at `/` explains the
+order workflow. **Orders** shows up to 50 recent orders. Use the ID links for order and
+customer details, or select the row for a history preview. **My orders**, **Inventory**
+and **Activity** show the state of their live subscriptions. Use **Account** to sign out.
 
 Open `https://localhost:5102/login` to sign in to AdminConsole separately. It reads the same
 operator password-hash and bootstrap-actor settings shown above, but issues its own cookie.
 Signing in or out of Web does not sign in or out of AdminConsole. Its static account form works
-before the protected interactive connection is established. Use Account / sign out to end that session.
+before the protected interactive connection is established. Use **Account** to end that session.
+
+The Web `Demo` profile sets `ADMIN_CONSOLE_BASE_URL` to `https://localhost:5102`.
+When deploying, update Api and Web together and set the variable on Web to the public
+HTTPS base URL of AdminConsole. Leave it unset to omit **Inspect in Admin**.
+The order-history query includes the tenant-specific stream ID only for an authenticated
+operator with console access. Web uses that ID and the selected version for the link.
+AdminConsole checks its own session and permissions when the link opens.
 
 AdminConsole exposes audit exploration, stream inspection, correlation tracing, order-history
 comparison, projection status, and read-model rebuilds.
-On PostgreSQL, Event streams and Correlation trace offer selectable ID lists, 25 per page,
+On PostgreSQL, **Events** and **Workflow** offer selectable ID lists, 25 per page,
 with event counts and latest event times. Correlations also show stream and tenant counts.
 The lists cover all tenants, in ID order. Select an ID to inspect it, or enter an ID directly.
 Refresh starts again at the first page. KurrentDB and DynamoDB retain direct stream lookup;
 ID discovery is unavailable on those providers.
 Its host-wide gate resolves the signed-in actor's current roles from the read-model database and
 requires console access. Workers must have projected the bootstrap administrator's role first.
-PostgreSQL supports all six tools; KurrentDB and DynamoDB report the tracing, audit, and history-comparison limitations,
-and SQL Server remains unsupported by this host. See [ADR 0040](docs/adr/0040-adminconsole-host-authorization-posture.md)
-and the [UI revision record](docs/ui-revision-2026-10-07.md) for scope and verification.
+PostgreSQL supports all six tools. KurrentDB and DynamoDB report the limitations on
+tracing, audit and history comparison. SQL Server remains unsupported by this host.
+See [ADR 0040](docs/adr/0040-adminconsole-host-authorization-posture.md) for the console access policy.
 
 The credentials in the compose file are dev-only defaults, stated as such in its own header.
 They are not for any other environment.
@@ -256,6 +271,7 @@ Every host reads its configuration from the environment. There are no `appsettin
 | `EVENT_STORE_DYNAMODB_SERVICE_URL` | Api, Workers, AdminConsole | DynamoDB only |
 | `EVENT_STORE_DYNAMODB_TABLE_NAME` | Api, Workers, AdminConsole | DynamoDB only |
 | `API_BASE_URL` | Web | Where the Api host is listening |
+| `ADMIN_CONSOLE_BASE_URL` | Web | Optional HTTPS base URL for version links to AdminConsole. No credentials, query or fragment. |
 | `FORWARDED_IDENTITY_SIGNING_SECRET` | Api, Web | Signs the identity the Web host forwards to Api |
 | `BootstrapAdministrator:AdministratorUserId` | Web, Workers, AdminConsole | The first administrator's user id |
 | `OperatorAuthentication:PasswordHash` | Web, AdminConsole | Required salted Identity V3 password hash; generate with `--hash-operator-password` |
@@ -352,14 +368,16 @@ observe its own shipment. A wait that exceeds 30 seconds fails the run.
 
 ### Demonstrating history, audit, and replay
 
-The business site includes order-history comparisons. In Admin, use **Audit explorer** to
-investigate recorded changes and **Order replay lab** to compare reconstructed order states.
+Select the seeded cancelled order in **Orders**. Choose **Compare two steps** to see
+the state before and after cancellation, or **Inspect in Admin** to investigate the same
+event. In Admin, **Order history** compares reconstructed states. **Audit** shows the
+stored documents.
 The [demo guide](docs/event-sourcing-demo-guide.md) connects these screens with correlation
 tracing, projection status, and the existing rebuild operation.
 
-The new history and audit readers currently support PostgreSQL. Other configured providers
-report their availability explicitly. See the [live demo verification record](docs/demo-testing-2026-10-07.md)
-for tested business and Admin flows and current limitations.
+The bounded history and audit readers currently support PostgreSQL. Other configured
+providers report their availability explicitly. The stream inspector can still show the
+change for a valid order using the events already loaded by direct stream lookup.
 
 ## Build and test
 
@@ -373,8 +391,9 @@ dotnet test EventSourcingCqrs.slnx --no-build --verbosity normal
 
 CI also runs `python scripts/check-demo-assets.py` on Windows and Linux after building Web
 and AdminConsole and running `dotnet dev-certs https`. This starts the real hosts with their
-default launch profiles and checks CSS plus Web's Blazor script with plain and gzip requests.
-It needs Python 3 and no database; it does not exercise authenticated AdminConsole tools.
+default launch profiles and checks both hosts’ styles and icons plus Web's scripts with
+plain and gzip requests. It needs Python 3 and runs without a database. Authenticated
+AdminConsole tools are covered by integration tests.
 
 The integration tests stand up their own containers through Testcontainers and LocalStack, so
 Docker has to be running. They do not use the compose file above.
@@ -391,6 +410,22 @@ docker build -t "$ESRCQ_LOCALSTACK_IMAGE" docker/localstack
 
 The tests and Compose both honor this setting. Unset it to use the upstream image.
 Other test images and NuGet packages still need to be available.
+
+### Styling the workspaces
+
+Web and AdminConsole share [navigation and styles](src/Hosts/Shared/Ui). The apps serve
+these assets locally, including the compiled Tailwind utilities. Building or running the
+applications requires no Node.js installation or connection to a CSS CDN.
+
+After adding or removing Tailwind utility classes in Razor files, regenerate the checked-in
+stylesheet from the repository root using Node.js and npm.
+
+```sh
+npx --yes tailwindcss@3.4.17 --content "./src/Hosts/**/*.razor" -o src/Hosts/Shared/Ui/wwwroot/tailwind.css --minify
+```
+
+Edit shared design rules in [ui.css](src/Hosts/Shared/Ui/wwwroot/ui.css). Page-specific
+styles live under [Web](src/Hosts/Web/wwwroot) and [AdminConsole](src/Hosts/AdminConsole/wwwroot).
 
 ## The migration demo
 

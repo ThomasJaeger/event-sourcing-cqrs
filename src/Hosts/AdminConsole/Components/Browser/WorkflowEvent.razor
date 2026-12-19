@@ -1,0 +1,92 @@
+@using System.Text.Json
+@using EventSourcingCqrs.Hosts.AdminConsole.Tracer
+
+<li class="workflow-event" data-event-type="@Event.EventType">
+    <div class="panel-heading">
+        <div class="title-line">
+            <h3>@(Compact ? DisplayName : Event.EventType)</h3>
+            <span class="family">@(Event.Kind == TracedEventKind.ProcessManager ? "Process manager" : "Aggregate")</span>
+        </div>
+        <time datetime="@Event.OccurredUtc.ToString("O")">@Event.OccurredUtc.ToString("dd MMM yyyy, HH:mm:ss 'UTC'")</time>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(reason))
+    {
+        <p class="reason">@reason</p>
+    }
+    <div class="event-origin">
+        @if (Event.Kind == TracedEventKind.Aggregate)
+        {
+            <a class="mono" href="@($"/streams?streamId={Uri.EscapeDataString(Event.StreamId)}&version={Event.StreamVersion}")">@Event.StreamId</a>
+        }
+        else
+        {
+            <span class="mono">@Event.StreamId</span>
+        }
+        <span>@if (Compact) { <strong>@Event.EventType · </strong> }v@(Event.StreamVersion) · Schema @Event.EventVersion · Position @Event.GlobalPosition</span>
+    </div>
+    <div class="panel-heading">
+        @if (!Compact)
+        {
+            <p class="description">Tenant <span class="mono">@Event.Metadata.Tenant.Value</span></p>
+        }
+        <div class="actions">
+            <button type="button" class="text-action" aria-expanded="@(showPayload ? "true" : "false")"
+                    @onclick="() => showPayload = !showPayload">@(showPayload ? "Hide payload" : "Show payload")</button>
+            <button type="button" class="text-action" aria-expanded="@(showMetadata ? "true" : "false")"
+                    @onclick="() => showMetadata = !showMetadata">@(showMetadata ? "Hide metadata" : "Show metadata")</button>
+        </div>
+    </div>
+    @if (showPayload)
+    {
+        <JsonPayload Value="@Event.PayloadJson" Label="Stored event payload" InitiallyFormatted="false" />
+    }
+    @if (showMetadata)
+    {
+        <MetadataFields Metadata="Event.Metadata" />
+    }
+</li>
+
+@code {
+    [Parameter, EditorRequired] public TracedEvent Event { get; set; } = null!;
+    [Parameter] public bool Compact { get; set; }
+    [Parameter] public bool InitiallyExpanded { get; set; }
+    private bool showPayload;
+    private bool showMetadata;
+    private string? reason;
+
+    private string DisplayName => Event.EventType switch
+    {
+        "OrderPlaced" => "Order placed",
+        "OrderCancelled" => "Order cancelled",
+        "OrderShipped" => "Order shipped",
+        "OrderCompleted" => "Order completed",
+        "ReservationFailed" => "Reservation failed",
+        "InventoryReserved" => "Inventory reserved",
+        "InventoryReleased" => "Inventory released",
+        "PaymentAuthorized" => "Payment authorized",
+        "PaymentVoided" => "Authorization voided",
+        "PaymentCaptured" => "Payment captured",
+        "ShipmentScheduled" => "Shipment scheduled",
+        "ShipmentDispatched" => "Shipment dispatched",
+        "ShipmentDelivered" => "Shipment delivered",
+        _ => Event.EventType,
+    };
+
+    protected override void OnInitialized()
+    {
+        showPayload = InitiallyExpanded;
+        // Read only the recorded reason. A trace may include unknown or historical schemas.
+        if (Event.EventType is not ("ReservationFailed" or "OrderCancelled" or "ReturnProcessingStuck")) return;
+        try
+        {
+            using var document = JsonDocument.Parse(Event.PayloadJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String)
+                reason = value.GetString();
+        }
+        catch (JsonException)
+        {
+            // Leave the original document available for inspection.
+        }
+    }
+}

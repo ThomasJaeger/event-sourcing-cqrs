@@ -1,6 +1,24 @@
-<Router AppAssembly="typeof(Program).Assembly">
-    <Found Context="routeData">
-        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
-        <FocusOnNavigate RouteData="routeData" Selector="h1" />
-    </Found>
-</Router>
+@inject AdminConsoleLinks ConsoleLinks
+@inject NavigationManager Navigation
+
+<CascadingValue Value="ConsoleLinks" IsFixed="true">
+    <Router AppAssembly="typeof(Program).Assembly">
+        <Found Context="routeData">
+            <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+                <NotAuthorized>
+                    <PageTitle>Sign in</PageTitle>
+                    <section class="panel inset">
+                        <h1>Sign in to continue</h1>
+                        <p class="description mt-2 mb-4">Sign in with your operator account to open this page.</p>
+                        <a class="button" href="@SignInUrl" data-enhance-nav="false">Sign in</a>
+                    </section>
+                </NotAuthorized>
+            </AuthorizeRouteView>
+            <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        </Found>
+    </Router>
+</CascadingValue>
+
+@code {
+    private string SignInUrl => "/login?ReturnUrl=" + Uri.EscapeDataString(new Uri(Navigation.Uri).PathAndQuery);
+}

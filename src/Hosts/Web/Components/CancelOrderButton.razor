@@ -3,17 +3,32 @@
 
 @if (state != BadgeState.Settled)
 {
-    <div class="inline-flex flex-wrap items-center gap-y-2">
-        <button class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:bg-gray-400 disabled:cursor-not-allowed min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                disabled="@(state == BadgeState.Pending)"
-                @onclick="HandleClick">
-            Cancel Order
-        </button>
+    <div class="actions">
+        <button type="button" class="button danger" disabled="@(state == BadgeState.Pending)"
+                aria-haspopup="dialog" @onclick="() => confirming = true">Cancel Order</button>
         <PendingBadge State="@state" Message="@badgeMessage" />
     </div>
     @if (state == BadgeState.Failed && failureMessage is not null)
     {
-        <p class="text-sm text-red-700 mt-1">@failureMessage</p>
+        <p class="text-sm text-red-700 mt-1" role="alert">@failureMessage</p>
+    }
+    @if (confirming)
+    {
+        <workspace-dialog>
+            <dialog class="workspace-dialog" aria-labelledby="cancel-order-title">
+                <h2 id="cancel-order-title">Cancel this order?</h2>
+                <p class="description mt-2">Order <span class="mono">@OrderId</span></p>
+                <p class="description mt-3 mb-4">The reason will be saved in the order’s history.</p>
+                <label>Cancellation reason
+                    <input id="cancellation-reason" autofocus @bind="reason" @bind:event="oninput" required />
+                </label>
+                <div class="actions mt-5 justify-end">
+                    <button type="button" class="button secondary" data-dismiss @onclick="Dismiss">Keep order</button>
+                    <button type="button" class="button danger" data-confirm-cancel disabled="@string.IsNullOrWhiteSpace(reason)"
+                            @onclick="ConfirmAsync">Confirm cancellation</button>
+                </div>
+            </dialog>
+        </workspace-dialog>
     }
 }
 
@@ -25,24 +40,32 @@
     private string badgeMessage = string.Empty;
     private string? failureMessage;
 
-    private async Task HandleClick()
+    private bool confirming;
+    private string reason = "";
+
+    private void Dismiss()
     {
+        confirming = false;
+        reason = "";
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (!confirming || string.IsNullOrWhiteSpace(reason) || state == BadgeState.Pending) return;
+        confirming = false;
         state = BadgeState.Pending;
         badgeMessage = "Cancelling...";
         failureMessage = null;
 
         try
         {
-            // The user-id is Guid.Empty pending auth (out of scope per
-            // PLAN). Auth lands later; every Guid.Empty here becomes a
-            // real user-id at that point.
-            var command = new CancelOrder(OrderId, "User cancelled via UI", Guid.Empty);
+            // The authenticated command handler resolves the actor from its command context.
+            var command = new CancelOrder(OrderId, reason.Trim(), Guid.Empty);
             var idempotencyKey = Guid.NewGuid().ToString();
 
             await ApiClient.SendCommandAsync(command, idempotencyKey, CancellationToken.None);
 
-            // Dispatch accepted; the parent page begins polling for the
-            // read-model settlement.
+            // The detail subscription will report the change or time out.
             await OnDispatched.InvokeAsync();
         }
         catch (ApiValidationException ex)
@@ -79,7 +102,7 @@
     }
 
     /// <summary>
-    /// Called by the parent page when polling sees the order Cancelled in
+    /// Called by the parent page when the subscription sees the order Cancelled in
     /// the read model. Transitions the button to Settled, which hides it.
     /// </summary>
     public void MarkSettled()
@@ -89,7 +112,7 @@
     }
 
     /// <summary>
-    /// Called by the parent page if polling times out (the 30s window
+    /// Called by the parent page if the subscription times out (the 30s window
     /// elapsed without the read model reflecting Cancelled). Transitions
     /// the button to Failed.
     /// </summary>

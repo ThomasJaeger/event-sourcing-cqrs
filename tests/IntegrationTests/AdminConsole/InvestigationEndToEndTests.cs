@@ -46,6 +46,16 @@ public sealed class InvestigationEndToEndTests(AdminConsoleAdmitFixture fixture)
         audit.StatusCode.Should().Be(HttpStatusCode.OK);
         var auditHtml = await audit.Content.ReadAsStringAsync();
         auditHtml.Should().Contain(nameof(OrderCancelled)).And.Contain(correlation.ToString());
+        using var inspected = await client.GetAsync($"/streams?streamId={Uri.EscapeDataString(stream.Value)}&version=4");
+        inspected.StatusCode.Should().Be(HttpStatusCode.OK);
+        var inspectedHtml = await inspected.Content.ReadAsStringAsync();
+        inspectedHtml.Should().Contain("<h3>OrderPlaced</h3>").And.Contain("After version 4")
+            .And.Contain("data-status=\"Placed\"").And.Contain($"/correlations?correlationId={correlation}");
+        inspectedHtml.Should().NotContain("Customer requested a later delivery", "version 4 precedes cancellation");
+        using var trace = await client.GetAsync($"/correlations?correlationId={correlation}");
+        trace.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await trace.Content.ReadAsStringAsync()).Should().Contain("Customer requested a later delivery")
+            .And.Contain($"streamId={Uri.EscapeDataString(stream.Value)}&amp;version=5");
         (await FingerprintAsync()).Should().Be(before, "investigation must not append events or reset read models");
     }
 

@@ -269,7 +269,7 @@ public sealed class WizardPlaceOrderPushTests : BunitContext
         cut.Find("#placeOrderButton").Click();
 
         cut.Markup.Should().Contain("Order is invalid");
-        cut.Markup.Should().Contain("bg-red-100");
+        cut.Markup.Should().Contain("data-state=\"Failed\"");
         subscription.StartCallCount.Should().Be(0);
     }
 
@@ -324,16 +324,16 @@ public sealed class WizardPlaceOrderPushTests : BunitContext
         cut.Find("#customerIdInput").Input(Guid.NewGuid().ToString());
         cut.Find("button").Click();
 
-        cut.Find("#skuInput").Change("SKU-1");
+        cut.Find("#skuInput").Input("SKU-1");
         cut.Find("#quantityInput").Change("1");
         cut.Find("#unitPriceInput").Change("10");
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Add")).Click();
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Continue to shipping").Click();
 
-        cut.Find("#streetInput").Change("1 Main St");
-        cut.Find("#cityInput").Change("Springfield");
-        cut.Find("#postalCodeInput").Change("12345");
-        cut.Find("#countryInput").Change("USA");
+        cut.Find("#streetInput").Input("1 Main St");
+        cut.Find("#cityInput").Input("Springfield");
+        cut.Find("#postalCodeInput").Input("12345");
+        cut.Find("#countryInput").Input("USA");
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Sav")).Click();
 
         return cut;

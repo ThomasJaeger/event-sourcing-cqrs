@@ -46,6 +46,8 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
 
         result.Outcome.Should().Be(StreamInspectionOutcome.Found);
         result.Events.Should().HaveCount(2);
+        result.OrderHistory!.Steps.Select(step => step.Version).Should().Equal(1, 2);
+        result.OrderHistory.Steps[^1].Snapshot.Status.Should().Be(OrderStatus.Placed);
         var first = result.Events[0];
         first.StreamVersion.Should().Be(1);
         first.EventType.Should().Be(nameof(OrderDrafted));
@@ -56,6 +58,24 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
         // the JSON, so a polymorphic-default empty object would fail this assertion.
         first.PayloadJson.Should().Contain(orderId.ToString());
         first.Metadata.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task An_incomplete_order_still_has_inspectable_payloads_without_a_fabricated_state()
+    {
+        using var scope = _fixture.Factory.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var orderId = Guid.NewGuid();
+        var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
+        await new HostEventSeed(sp, SeedTime, "integration-test-seed").AppendAsync(stream,
+            [new OrderPlaced(orderId, Guid.NewGuid(), new Money(20m, Currency.USD), SeedTime)]);
+
+        var result = await sp.GetRequiredService<IStreamInspector>().InspectStreamAsync(stream.Value, CancellationToken.None);
+
+        result.Outcome.Should().Be(StreamInspectionOutcome.Found);
+        result.OrderHistory.Should().BeNull();
+        result.HistoryNotice.Should().NotBeNullOrWhiteSpace();
+        result.Events.Should().ContainSingle().Which.PayloadJson.Should().Contain(orderId.ToString());
     }
 
     [Fact]

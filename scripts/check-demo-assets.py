@@ -106,11 +106,21 @@ def main():
          "--", "--hash-operator-password"], cwd=ROOT, input="asset-test-" + os.urandom(24).hex() + "\n",
         text=True, capture_output=True, check=True)
     password_hash = result.stdout.strip()
-    check_host("Web", [("/workspace.css", "text/css"), ("/operations.css", "text/css"),
-                       ("/order-story.css", "text/css"), ("/_framework/blazor.web.js", "text/javascript")], password_hash)
-    # Admin's Blazor runtime is behind its role gate. Its login stylesheet is
-    # public and exercises the same build/compressed-asset mapping without a DB.
-    check_host("AdminConsole", [("/console.css", "text/css")], password_hash)
+    shared = [
+        ("/favicon.svg", "image/svg+xml"),
+        ("/_content/Hosts.Ui/tailwind.css", "text/css"),
+        ("/_content/Hosts.Ui/ui.css", "text/css"),
+    ]
+    check_host("Web", shared + [
+        ("/workspace.js", "text/javascript"),
+        ("/workspace.css", "text/css"),
+        ("/operations.css", "text/css"),
+        ("/order-story.css", "text/css"),
+        ("/_framework/blazor.web.js", "text/javascript"),
+    ], password_hash)
+    # Admin's scripts require console access. Its login assets exercise the same
+    # build and compression paths without a database.
+    check_host("AdminConsole", shared + [("/console.css", "text/css")], password_hash)
 
 
 if __name__ == "__main__":

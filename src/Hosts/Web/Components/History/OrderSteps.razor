@@ -1,0 +1,70 @@
+@using EventSourcingCqrs.Application.Queries.Sales
+@using EventSourcingCqrs.Domain.Sales
+
+@if (History.Steps.Count > MaxVisible)
+{
+    <label class="step-picker">View step
+        <select @bind="Index">
+            @for (var i = 0; i < History.Steps.Count; i++)
+            {
+                var item = History.Steps[i];
+                <option value="@i">@item.Version. @item.Description</option>
+            }
+        </select>
+    </label>
+}
+<div class="order-steps" role="group" aria-label="Order history steps">
+    @for (var i = Start; i < Math.Min(Start + MaxVisible, History.Steps.Count); i++)
+    {
+        var index = i;
+        var item = History.Steps[index];
+        <button type="button" @key="item.Version" @onclick="() => Index = index"
+                class="@(index < Index ? "past" : null)" aria-pressed="@(Index == index ? "true" : "false")"
+                aria-label="Step @item.Version. @item.Description" title="@item.Description">
+            <span>@item.Version</span>@Label(index)
+        </button>
+    }
+</div>
+<div class="order-change" aria-live="polite">
+    <div>
+        <h3>
+            @if (Previous is not null && Previous.Snapshot.Status != Current.Snapshot.Status)
+            {
+                <span>@Previous.Snapshot.Status</span> <span aria-hidden="true">→</span><span class="sr-only"> to </span>
+            }
+            <span data-status="@Current.Snapshot.Status">@Current.Snapshot.Status</span>
+        </h3>
+        <p class="description">@Current.Description</p>
+    </div>
+    <div class="change-total"><strong>@Current.Total</strong>
+        <p class="description">@(Previous?.Total == Current.Total ? "Unchanged" : "Order total")</p>
+    </div>
+</div>
+<p class="step-time">Step @Current.Version of @History.Steps.Count · @Current.OccurredUtc.ToString("dd MMM yyyy, HH:mm:ss 'UTC'")</p>
+<div class="actions preview-links">
+    <a href="@($"/orders/{History.OrderId}/history?version={Current.Version}")">Compare two steps</a>
+    <InspectOrderLink StreamId="@History.InspectionStreamId" Version="Current.Version" />
+</div>
+
+@code {
+    [Parameter, EditorRequired] public OrderHistoryView History { get; set; } = null!;
+
+    private const int MaxVisible = 5;
+    private int Index { get; set; }
+    private int Start => Math.Clamp(Index - MaxVisible / 2, 0, Math.Max(0, History.Steps.Count - MaxVisible));
+    private OrderHistoryStep Current => History.Steps[Index];
+    private OrderHistoryStep? Previous => Index == 0 ? null : History.Steps[Index - 1];
+
+    protected override void OnInitialized() => Index = History.Steps.Count - 1;
+
+    private string Label(int index)
+    {
+        var state = History.Steps[index].Snapshot;
+        if (index == 0) return state.Status == OrderStatus.Draft ? "Drafted" : state.Status.ToString();
+        var prior = History.Steps[index - 1].Snapshot;
+        if (state.Status != prior.Status) return state.Status.ToString();
+        if (state.Lines.Count > prior.Lines.Count) return "Item added";
+        if (state.Lines.Count < prior.Lines.Count) return "Removed";
+        return state.ShippingAddress != prior.ShippingAddress ? "Address" : "Updated";
+    }
+}

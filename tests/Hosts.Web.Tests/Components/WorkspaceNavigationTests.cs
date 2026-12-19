@@ -17,12 +17,54 @@ public class WorkspaceNavigationTests : BunitContext
             .Add(layout => layout.Body, builder => builder.AddMarkupContent(0, "<h1>Current page</h1>")));
 
         cut.FindAll("nav[aria-label='Primary'] a").Select(link => link.GetAttribute("href"))
-            .Should().Equal("/", "/orders", "/my-orders", "/inventory", "/admin/throughput");
+            .Should().Equal("/orders", "/my-orders", "/inventory", "/admin/throughput", "/");
         cut.Find("a[href='#main-content']").TextContent.Trim().Should().Be("Skip to content");
         cut.Find("main#main-content").GetAttribute("tabindex").Should().Be("-1");
         cut.Find("main h1").TextContent.Should().Be("Current page");
-        cut.Find("header a[href='/orders/new']").Should().NotBeNull();
+        cut.FindAll("header a[href='/orders/new']").Should().BeEmpty("the worklist owns the New order action");
         cut.Find("header a[href='/login']").Should().NotBeNull();
+    }
+
+    [Fact]
+    public void A_failed_page_keeps_navigation_and_offers_a_reload_without_showing_the_exception()
+    {
+        var navigation = Services.GetRequiredService<NavigationManager>();
+        navigation.NavigateTo("/orders?test=1");
+        var cut = Render<MainLayout>(parameters => parameters
+            .Add(layout => layout.Body, builder =>
+            {
+                builder.OpenComponent<BrokenPage>(0);
+                builder.CloseComponent();
+            }));
+
+        cut.Find("main [role=alert] h1").TextContent.Should().Contain("unavailable");
+        cut.Markup.Should().NotContain("internal exception detail");
+        cut.Find("main a").GetAttribute("href").Should().Be(navigation.Uri);
+        cut.Find("nav a[href='/inventory']").Should().NotBeNull();
+
+        navigation.NavigateTo("/inventory");
+        cut.Render(parameters => parameters
+            .Add(layout => layout.Body, builder => builder.AddMarkupContent(0, "<h1>Inventory</h1>")));
+        cut.Find("main h1").TextContent.Should().Be("Inventory");
+        cut.FindAll("main [role=alert]").Should().BeEmpty();
+    }
+
+    private sealed class BrokenPage : ComponentBase
+    {
+        protected override void OnInitialized() => throw new InvalidOperationException("internal exception detail");
+    }
+
+    [Fact]
+    public void The_mobile_menu_closes_on_escape_and_on_navigation()
+    {
+        var cut = Render<MainLayout>();
+        cut.Find("button.menu-button").Click();
+        cut.Find("button.menu-button").GetAttribute("aria-expanded").Should().Be("true");
+        cut.Find("header").KeyDown("Escape");
+        cut.Find("button.menu-button").GetAttribute("aria-expanded").Should().Be("false");
+        cut.Find("button.menu-button").Click();
+        cut.Find("nav").Click();
+        cut.Find("button.menu-button").GetAttribute("aria-expanded").Should().Be("false");
     }
 
     [Fact]

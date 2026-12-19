@@ -23,7 +23,7 @@ public sealed class LineItemsStepTests : BunitContext
         cut.Markup.Should().Contain("SKU");
         cut.Markup.Should().Contain("Quantity");
         cut.Markup.Should().Contain("Unit price");
-        cut.Markup.Should().Contain("Currency");
+        cut.Markup.Should().Contain("Unit price (USD)");
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class LineItemsStepTests : BunitContext
             .Add(x => x.LineItems, new List<LineItem>()));
 
         cut.FindAll("input").Should().OnlyContain(i => !i.HasAttribute("disabled"));
-        cut.Find("select").HasAttribute("disabled").Should().BeFalse();
+        cut.FindAll("input").Should().HaveCount(3);
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public sealed class LineItemsStepTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.LineItems, new List<LineItem>()));
 
-        cut.Find("#skuInput").Change("SKU-1");
+        cut.Find("#skuInput").Input("SKU-1");
 
         var add = cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Add"));
         add.HasAttribute("disabled").Should().BeFalse();
@@ -86,15 +86,14 @@ public sealed class LineItemsStepTests : BunitContext
     }
 
     [Fact]
-    public void Currency_selector_offers_the_four_supported_currencies()
+    public void Unit_price_identifies_the_currency_accepted_by_the_order_aggregate()
     {
         var cut = Render<LineItemsStep>(p => p
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.LineItems, new List<LineItem>()));
 
-        var options = cut.FindAll("select option");
-        options.Should().HaveCount(4);
-        options.Select(o => o.GetAttribute("value")).Should().Equal("USD", "EUR", "GBP", "JPY");
+        cut.Find("label[for='unitPriceInput']").TextContent.Should().Contain("USD");
+        cut.FindAll("#currencyInput").Should().BeEmpty();
     }
 
     [Fact]
@@ -131,7 +130,7 @@ public sealed class LineItemsStepTests : BunitContext
             .Add(x => x.LineItems, new List<LineItem>())
             .Add(x => x.OnAddLine, ((string Sku, int Quantity, Money UnitPrice) input) => captured = input));
 
-        cut.Find("#skuInput").Change("SKU-9");
+        cut.Find("#skuInput").Input("SKU-9");
         cut.Find("#quantityInput").Change("3");
         cut.Find("#unitPriceInput").Change("12");
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Add")).Click();
@@ -188,12 +187,14 @@ public sealed class LineItemsStepTests : BunitContext
     [Fact]
     public void Form_clears_after_an_add()
     {
+        var added = new List<LineItem>();
         var cut = Render<LineItemsStep>(p => p
             .Add(x => x.OrderId, Guid.NewGuid())
-            .Add(x => x.LineItems, new List<LineItem>())
-            .Add(x => x.OnAddLine, ((string, int, Money) _) => { }));
+            .Add(x => x.LineItems, added)
+            .Add(x => x.OnAddLine, ((string Sku, int Quantity, Money Price) input) =>
+                added.Add(new LineItem(Guid.NewGuid(), input.Sku, input.Quantity, input.Price))));
 
-        cut.Find("#skuInput").Change("SKU-1");
+        cut.Find("#skuInput").Input("SKU-1");
         cut.Find("#quantityInput").Change("5");
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Add")).Click();
 

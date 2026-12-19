@@ -1,0 +1,20 @@
+@inject NavigationManager Navigation
+
+<main id="main-content" tabindex="-1" class="page">
+    @* Keep navigation available on a failed page. A different route gets its own boundary. *@
+    <ErrorBoundary @key="new Uri(Navigation.Uri).AbsolutePath">
+        <ChildContent>@ChildContent</ChildContent>
+        <ErrorContent>
+            <PageTitle>Page unavailable</PageTitle>
+            <section class="panel inset" role="alert">
+                <h1>This page is unavailable</h1>
+                <p class="description mt-2 mb-4">Reload to get the latest data. If you submitted a change, check whether it was saved before trying again.</p>
+                <a class="button" href="@Navigation.Uri" target="_top" data-enhance-nav="false">Reload page</a>
+            </section>
+        </ErrorContent>
+    </ErrorBoundary>
+</main>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

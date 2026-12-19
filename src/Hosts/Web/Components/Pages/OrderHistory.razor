@@ -1,30 +1,27 @@
 @page "/orders/{OrderId:guid}/history"
+@attribute [Authorize]
 @using EventSourcingCqrs.Application.Queries.Sales
 @using EventSourcingCqrs.Hosts.Web.Authentication
 @using EventSourcingCqrs.Hosts.Web.Components.History
 @inject IApiClient ApiClient
 @implements IDisposable
 
-<PageTitle>Order history</PageTitle>
-
-<div class="order-story story-history">
-<nav aria-label="Breadcrumb" class="story-breadcrumb">
-    <a href="/orders">Orders</a><span aria-hidden="true">/</span>
-    <a href="@($"/orders/{OrderId}")">Current order</a><span aria-hidden="true">/</span><span>History</span>
-</nav>
-<header class="story-history-hero">
-    <div class="story-history-intro">
-        <p class="story-eyebrow">A little time travel</p>
-        <h1 class="focus:outline-none">Order history</h1>
-        <p class="story-order-id">@OrderId</p>
-        <p class="story-intro">Revisit a moment. See what changed.</p>
-    </div>
-    <div class="story-history-orbit" aria-hidden="true">
-        <svg viewBox="0 0 120 120" fill="none" focusable="false"><circle cx="60" cy="60" r="44" stroke="currentColor" stroke-width="2" stroke-dasharray="2 8" /><path d="M29 45a35 35 0 1 1-1 28M19 29l6 20 20-6M60 37v24l17 10" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" /></svg>
-    </div>
-    <button type="button" @onclick="RefreshAsync" disabled="@loading" class="story-refresh">Refresh history</button>
-</header>
-<p class="story-scope">Compare order details at two steps in their history. Payment and delivery updates are separate; you can find them in the current order's activity.</p>
+@if (!Compact)
+{
+    <PageTitle>Order history</PageTitle>
+    <nav aria-label="Breadcrumb" class="story-breadcrumb">
+        <a href="/orders">Orders</a><span aria-hidden="true">/</span>
+        <a href="@($"/orders/{OrderId}")">Current order</a><span aria-hidden="true">/</span><span>History</span>
+    </nav>
+    <header class="page-heading">
+        <div>
+            <h1>Order history</h1>
+            <p class="description mono">@OrderId</p>
+        </div>
+        <button type="button" @onclick="RefreshAsync" disabled="@loading" class="button secondary">Refresh history</button>
+    </header>
+    <p class="description mb-4">Compare two steps without changing the order. Payment and delivery updates appear in the current order’s activity.</p>
+}
 
 @if (loading)
 {
@@ -56,14 +53,25 @@ else if (history.Steps.Count == 0)
 {
     <p role="status" class="story-empty">No recorded changes are available for this order.</p>
 }
+else if (Compact)
+{
+    <OrderSteps @key="history" History="history" />
+}
 else
 {
-    <section aria-labelledby="compare-heading" class="story-compare">
+    @if (missingVersion)
+    {
+        <p class="notice mb-4" role="alert">The requested step was not found. Showing the latest recorded change.</p>
+    }
+    <section aria-labelledby="compare-heading" class="story-compare panel inset">
         <div class="story-section-heading">
             <h2 id="compare-heading">Compare two steps</h2>
             <span class="story-count">@history.Steps.Count recorded @(history.Steps.Count == 1 ? "change" : "changes")</span>
         </div>
-        <p class="story-help">Refresh to include later changes. Viewing a step does not change the order.</p>
+        <div class="actions mt-2">
+            <p class="story-help">Refresh to include later changes.</p>
+            <InspectOrderLink StreamId="@history.InspectionStreamId" Version="Later.Version" />
+        </div>
         <div class="story-selectors">
             <div class="story-selector story-selector-earlier">
                 <label for="earlier-step"><span class="story-step-marker" aria-hidden="true">@Earlier.Version</span>Earlier step</label>
@@ -112,11 +120,18 @@ else
         <RecordedOrderState Label="Later" Step="Later" />
     </div>
 }
-</div>
+@if (Compact)
+{
+    <button type="button" class="refresh-preview" @onclick="RefreshAsync" disabled="@loading">Refresh history</button>
+}
 
 @code {
+    [Parameter] public bool Compact { get; set; }
     [Parameter] public Guid OrderId { get; set; }
     private OrderHistoryView? history;
+    [SupplyParameterFromQuery(Name = "version")] public string? LinkedVersion { get; set; }
+    private string? requestedVersion;
+    private bool missingVersion;
     private Guid? requestedOrderId;
     private CancellationTokenSource? request;
     private int generation;
@@ -157,10 +172,36 @@ else
 
     protected override Task OnParametersSetAsync()
     {
-        if (requestedOrderId == OrderId) return Task.CompletedTask;
+        var version = Compact ? null : LinkedVersion;
+        if (requestedOrderId == OrderId)
+        {
+            if (requestedVersion != version)
+            {
+                requestedVersion = version;
+                SelectComparison();
+            }
+            return Task.CompletedTask;
+        }
         requestedOrderId = OrderId;
+        requestedVersion = version;
         return LoadAsync();
     }
+
+    private void SelectComparison()
+    {
+        missingVersion = false;
+        if (history is null || history.Steps.Count == 0) return;
+        laterIndex = history.Steps.Count - 1;
+        if (!string.IsNullOrEmpty(requestedVersion))
+        {
+            var index = int.TryParse(requestedVersion, out var version) ? FindStep(version) : -1;
+            if (index < 0) missingVersion = true;
+            // A draft has no predecessor. Compare it with the next step when available.
+            else laterIndex = index == 0 && history.Steps.Count > 1 ? 1 : index;
+        }
+        earlierIndex = Math.Max(0, laterIndex - 1);
+    }
+
     private Task RefreshAsync() => loading || disposed ? Task.CompletedTask : LoadAsync();
 
     private async Task LoadAsync()
@@ -180,8 +221,7 @@ else
             var captured = await ApiClient.QueryAsync(new GetOrderHistory(OrderId), token);
             if (disposed || currentGeneration != generation) return;
             history = captured;
-            laterIndex = Math.Max(0, (history?.Steps.Count ?? 0) - 1);
-            earlierIndex = Math.Max(0, laterIndex - 1);
+            SelectComparison();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (ForwardedIdentityUnavailableException)

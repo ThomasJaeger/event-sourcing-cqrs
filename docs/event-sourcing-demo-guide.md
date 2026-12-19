@@ -1,45 +1,96 @@
 # Demonstrating event sourcing and CQRS
 
-Use the business site to make a change and the Operations console to explain it. The same order connects the two sites. Each site has its own operator sign-in.
+Use the Orders workspace to make a change and the Operations console to explain it.
+Follow the [setup instructions](../README.md#running-it) with PostgreSQL and run
+[the seeder](../README.md#seeding-the-demo-scenarios) against a disposable database.
+Each site has its own operator sign-in.
 
 ## A five-minute demonstration
 
-1. In the business site, create an order using a stocked SKU, add a shipping address, and place it. Open the order detail page and choose **Order history**.
-2. Compare the draft with the placed order. Select different recorded steps to show when items, the address, and the total appeared. These states are reconstructed from the order's events; they are not saved screen images.
-3. While the current order can still be cancelled, cancel it with a useful reason. Refresh its history. Compare the steps before and after cancellation. The earlier state and the cancellation reason remain available.
-4. In Admin, open **Event streams**, choose the matching order stream, and follow **Compare order history**. The replay lab reads the history once, then lets you compare recorded versions in memory. It changes no events or projections.
-5. Follow **Audit this order**. Expand the cancellation's stored payload and metadata. Inspect the reason, actor, source, tenant, correlation, and causation. Follow the correlation link to see related payment, inventory, and process-manager events.
+1. In **Orders**, choose **Cancelled** and select the seeded order for **$29.97**.
+   Use the clock button or click the row outside the ID links. On a phone, the
+   history appears below the table.
+2. Select **Placed** and then **Cancelled** in the history. The status changed
+   and the total stayed the same. Choose **Compare two steps** to see the items,
+   address and total at versions 4 and 5. Change the earlier step to see the draft.
+3. Select step 5 and choose **Inspect in Admin**. Sign in to the console if prompted.
+   The event inspector opens the same order at version 5. The **Change** view
+   shows the transition from Placed to Cancelled. **Event metadata** shows the
+   correlation ID and source. **JSON** shows the interpreted payload.
+4. Choose **Trace this workflow**. Follow the payment authorization, failed inventory
+   reservation, cancellation and voided authorization. The stored reservation failure
+   identifies the unmapped SKU. Choose **All events** for the process manager’s
+   intermediate steps. Each aggregate stream link opens the version involved.
+5. Follow **Open audit trail for this workflow**. Expand **Stored JSON** on the
+   cancellation to inspect the original payload and metadata. Compare the reason,
+   actor, source, tenant, correlation and causation with the event inspector.
 
-An existing cancelled order also works. A failed inventory reservation is a useful example: the trace can show the failure and the compensating actions that followed. Show the actual trace before describing which actions occurred.
+The direct link requires console permission and a configured `ADMIN_CONSOLE_BASE_URL`.
+The Web demo profile sets the address. You can also paste a default-tenant order ID
+into **Overview** in Admin. For any other tenant, use the full stream ID.
+
+## Create your own example
+
+1. Choose **Inventory** and note an available SKU, such as `NOTEBOOK`.
+2. Choose **New order**, enter a customer GUID and start a draft. Add two units
+   at $12.50 each. The example order aggregate accepts USD.
+3. Enter a shipping address, review the $25.00 total and place the order. Watch
+   the order activity and the available quantity in a second tab.
+4. While the order is still eligible for cancellation, choose **Cancel Order**.
+   Enter a reason such as “Customer requested a later delivery” and confirm.
+   Open **View order history** and compare the steps before and after cancellation.
+   The reason becomes part of the recorded history. Use fictional data for the demo.
+
+A manual cancellation and an inventory failure can produce different traces.
+Use the events actually recorded for the order you are demonstrating.
 
 ## What each view demonstrates
 
 | View | Demonstration |
 | --- | --- |
-| Business order history | Earlier order details remain available after later changes. Selecting two steps explains the difference. |
-| Admin order replay lab | The aggregate's current C# event handlers reconstruct recorded state without executing commands. |
-| Admin audit explorer | Event payloads and metadata answer what happened and provide links to its context. Filters combine by exact stream, correlation, tenant, and actor. |
-| Correlation trace | A workflow can span aggregate and process-manager streams while retaining a shared correlation ID. |
-| Projection status | Each read model progresses independently. Its checkpoint can trail the event-store head. |
-| Rebuild a view | A tenant's order-activity read model can be rebuilt from retained events. This is a real recovery operation with a confirmation step. |
+| Orders and My orders | Search and status filters operate on the loaded page. The history preview reads one order on demand. |
+| Compare two steps | Selecting two captured states explains changes to status, items, shipping and total. |
+| Admin order history | The aggregate’s current handlers reconstruct earlier states without executing commands. |
+| Audit | Exact stream, correlation, tenant and actor filters can be combined. The original JSON is available alongside the interpreted data. |
+| Workflow | A correlation can span aggregate and process-manager streams. A partial or cross-tenant trace always shows every returned event. |
+| Projections | Each read model advances independently. Its checkpoint can trail the event-store head. |
+| Rebuild | A tenant’s order-throughput read model can be rebuilt from retained events. This operation requires confirmation. |
 
 ## An optional CQRS recovery demonstration
 
-Open **Projection status** to inspect the event-store head and each checkpoint. If workers are caught up, say so. A zero gap is a valid result; do not promise visible lag on a small local demonstration.
+Open **Projections** and choose **Refresh status** to inspect the event-store head
+and each checkpoint. A zero gap is a valid result. A gap can include positions
+that the projection intentionally skips.
 
-**Rebuild a view** resets and replays one tenant's order-throughput buckets up to the captured checkpoint. Review the tenant and confirm only when you intend to change that read model. Other tenant buckets and the shared checkpoint remain separate. Readers can observe partial results while the rebuild runs. The business activity page uses a retention window, so old sample orders may produce an empty current chart even after a successful rebuild.
+**Rebuild** clears and replays one tenant’s order-throughput buckets up to the captured
+checkpoint. Review the tenant and confirm only when you intend to change that read model.
+Other tenant buckets and the shared checkpoint remain separate. Readers can observe
+partial results while the rebuild runs. The business **Activity** page uses a retention
+window, so old sample orders may have no current reading even after a successful rebuild.
 
 ## Reading the evidence correctly
 
-- Business history is authorized with `ViewOrder`, the server-resolved tenant, and customer ownership. An order can be reconstructed before its read-model projection exists.
-- Admin tools are restricted by `AccessAdminConsole` and deliberately support investigation across tenants. The audit page identifies this scope.
-- History comparisons cover the Sales order's status, items, address, and total. Payment, shipment, and return activity belong to other streams. The business order timeline combines selected activity and is not a complete audit log.
-- Stream versions determine reconstruction order. Recorded event timestamps can be backdated. Historic schemas are upcast and interpreted by today's domain model. Use Audit explorer for the original stored schema and JSON.
-- An actor ID may be inherited from the initiating command. It is not proof that a person directly wrote every event. Empty or absent actor metadata is shown as **System or not recorded**.
-- Audit pages read at most 50 rows, newest global position first, and retain a captured upper position while paging. Refresh or applying filters captures a new boundary. Filters bound returned rows, not the amount of database work needed to find them; tenant and actor predicates have no new dedicated indexes in this slice.
-- History reads fetch at most 501 rows to enforce a 500-event limit. Oversized or incomplete histories are reported rather than displayed as complete reconstructions.
-- The bounded history reader and audit explorer currently support PostgreSQL. Other configured event stores show an explicit availability message. Their existing supported tools remain available.
-- Malformed metadata can make an audit page fail. The view reports that failure; it is not a general repair tool for corrupt storage.
-- Retained events support an audit trail. This implementation does not claim cryptographic tamper evidence or regulatory certification.
+- Business history checks `ViewOrder`, the server-resolved tenant and customer ownership.
+  An order can be reconstructed before its read-model projection exists.
+- Admin tools require `AccessAdminConsole` and support investigation across tenants.
+- History comparisons cover the Sales order. Payments, shipments and returns have their
+  own streams. The business timeline includes selected activity from these streams.
+- Stream versions determine reconstruction order. Recorded timestamps can be backdated.
+  The stream inspector interprets historical schemas using the current domain model.
+  Use **Audit** for the stored schema and JSON. Formatting changes the display only.
+- An actor ID may come from the initiating command. It does not prove that a person
+  directly wrote each event. Empty actor metadata appears as **System or not recorded**.
+- Audit pages show up to 50 rows, newest global position first. Paging retains a captured
+  upper position. Refreshing or applying filters captures a new boundary. The row limit
+  does not bound the database work needed to find matching tenants or actors.
+- The bounded history reader fetches at most 501 rows to enforce a 500-event limit.
+  The event inspector reuses its existing stream capture and applies the same limit to
+  state reconstruction. For incomplete or oversized histories, inspect the available
+  events and metadata individually.
+- The bounded history reader, audit explorer and workflow trace currently support
+  PostgreSQL. Other providers report unavailable capabilities in the UI.
+- Malformed metadata can prevent an audit page from loading. The UI reports the failure.
+  Retained events support an audit trail without implying regulatory certification or
+  cryptographic tamper evidence.
 
-No schema migration or additional package is required for these views.
+These interface changes require no additional database migration.

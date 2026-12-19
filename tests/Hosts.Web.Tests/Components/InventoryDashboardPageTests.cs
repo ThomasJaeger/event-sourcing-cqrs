@@ -33,7 +33,7 @@ public class InventoryDashboardPageTests : BunitContext
         var cut = Render<InventoryDashboard>();
 
         var headers = cut.FindAll("th").Select(th => th.TextContent.Trim()).ToList();
-        headers.Should().Equal("SKU", "On Hand", "Reserved", "Last Updated", "Actions");
+        headers.Should().Equal("SKU", "On Hand", "Reserved", "Available", "Last Updated", "Actions");
     }
 
     [Fact]
@@ -81,6 +81,7 @@ public class InventoryDashboardPageTests : BunitContext
         cells[0].Should().Be("SKU-1");
         cells[1].Should().Be("42");
         cells[2].Should().Be("7");
+        cells[3].Should().Be("35");
     }
 
     [Fact]

@@ -1,0 +1,40 @@
+<a href="#main-content" class="skip-link">Skip to content</a>
+<header class="topbar" @onkeydown="OnHeaderKeyDown">
+    <div class="topbar-inner">
+        <a href="@Home" class="brand" aria-label="@HomeLabel" @onclick="() => menuOpen = false">
+            <span class="brand-mark"><WorkspaceIcon Name="@Mark" /></span>@Brand
+        </a>
+        <button type="button" class="icon-button menu-button" aria-label="Navigation menu" aria-controls="navigation"
+                aria-expanded="@(menuOpen ? "true" : "false")" @ref="menuButton" @onclick="() => menuOpen = !menuOpen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="@(menuOpen ? "M6 6l12 12M6 18 18 6" : "M3 6h18M3 12h18M3 18h18")" />
+            </svg>
+        </button>
+        <nav id="navigation" aria-label="@MenuLabel" @onclick="() => menuOpen = false">
+            @ChildContent
+        </nav>
+        <div class="topbar-tools">
+            <a href="/login" data-enhance-nav="false" class="account-link"><WorkspaceIcon Name="person" /> Account</a>
+        </div>
+    </div>
+</header>
+@code {
+    [Parameter, EditorRequired] public string Brand { get; set; } = "";
+    [Parameter, EditorRequired] public string Mark { get; set; } = "";
+    [Parameter, EditorRequired] public string Home { get; set; } = "";
+    [Parameter, EditorRequired] public string HomeLabel { get; set; } = "";
+    [Parameter, EditorRequired] public string MenuLabel { get; set; } = "";
+    [Parameter, EditorRequired] public RenderFragment ChildContent { get; set; } = null!;
+
+    private bool menuOpen;
+    private ElementReference menuButton;
+
+    private async Task OnHeaderKeyDown(KeyboardEventArgs e)
+    {
+        if (menuOpen && e.Key == "Escape")
+        {
+            menuOpen = false;
+            await menuButton.FocusAsync();
+        }
+    }
+}

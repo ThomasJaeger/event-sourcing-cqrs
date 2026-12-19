@@ -162,6 +162,8 @@ public sealed class OrderDetailPushTests : BunitContext
 
         var cut = Render<OrderDetail>(p => p.Add(x => x.OrderId, orderId));
         cut.Find("button").Click();
+        cut.Find("#cancellation-reason").Input("Customer request");
+        cut.Find("[data-confirm-cancel]").Click();
 
         fakeTime.Advance(TimeSpan.FromSeconds(31));
 
@@ -179,6 +181,8 @@ public sealed class OrderDetailPushTests : BunitContext
 
         var cut = Render<OrderDetail>(p => p.Add(x => x.OrderId, orderId));
         cut.Find("button").Click();
+        cut.Find("#cancellation-reason").Input("Customer request");
+        cut.Find("[data-confirm-cancel]").Click();
 
         await subscription.DeliverAsync();
 
@@ -197,6 +201,8 @@ public sealed class OrderDetailPushTests : BunitContext
 
         var cut = Render<OrderDetail>(p => p.Add(x => x.OrderId, orderId));
         cut.Find("button").Click();
+        cut.Find("#cancellation-reason").Input("Customer request");
+        cut.Find("[data-confirm-cancel]").Click();
         await DisposeComponentsAsync();
 
         var advancePastWindow = () => fakeTime.Advance(TimeSpan.FromSeconds(31));

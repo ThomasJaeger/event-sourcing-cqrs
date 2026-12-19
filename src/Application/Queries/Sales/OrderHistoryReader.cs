@@ -46,7 +46,19 @@ public sealed class OrderHistoryReader
         }
 
         var window = await ReadWindowAsync(stream, MaxEvents, ct);
+        return Reconstruct(tenant, orderId, window, ct, ownerCustomerId);
+    }
+
+    // The console already has a capture. Reusing it keeps the interpreted payload and
+    // reconstructed state on the same versions, even if another event arrives meanwhile.
+    public static OrderHistoryView? Reconstruct(TenantId tenant, Guid orderId, EventStreamWindow window,
+        CancellationToken ct, Guid? ownerCustomerId = null)
+    {
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(window);
+        ct.ThrowIfCancellationRequested();
         if (window.Events.Count == 0) return null;
+        var stream = StreamId.ForAggregate<Order>(tenant, orderId);
         var firstDraft = RequireDraft(window.Events[0], stream, tenant, orderId);
         if (ownerCustomerId is not null && firstDraft.CustomerId != ownerCustomerId.Value) return null;
         if (window.HasMore || window.Events.Count > MaxEvents) throw new OrderHistoryTooLongException();

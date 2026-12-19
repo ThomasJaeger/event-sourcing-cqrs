@@ -6,6 +6,7 @@
     <PackageReference Include="Microsoft.Data.SqlClient" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Shared\Ui\Hosts.Ui.csproj" />
     <ProjectReference Include="..\..\Application\Application.csproj" />
     <ProjectReference Include="..\..\Infrastructure\EventStore.DynamoDb\EventStore.DynamoDb.csproj" />
     <ProjectReference Include="..\..\Infrastructure\EventStore.Kurrent\EventStore.Kurrent.csproj" />

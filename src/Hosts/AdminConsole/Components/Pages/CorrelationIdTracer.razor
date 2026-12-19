@@ -3,51 +3,63 @@
 @using EventSourcingCqrs.Hosts.AdminConsole.Components.Browser
 @page "/correlations"
 @using EventSourcingCqrs.Hosts.AdminConsole.Tracer
+@using EventSourcingCqrs.Hosts.AdminConsole.Browser
 @inject ICorrelationTracer Tracer
 @inject CorrelationTracerAvailability Availability
 
 <PageTitle>Correlation-ID Tracer</PageTitle>
 
-<h1 class="mb-3 break-words text-3xl font-bold tracking-tight text-slate-900">Correlation-ID Tracer</h1>
+<header class="page-heading lookup-heading">
+    <div>
+        <h1>Workflow trace<span class="sr-only"> by Correlation ID</span></h1>
+        <p class="description finder-tip">Follow events across streams and tenants in the order they were recorded.</p>
+    </div>
+    <div class="actions">
+        <span class="store-hint description"><WorkspaceIcon Name="lock" /> Read only @if (Store is not null) { <span>@Store.Name</span> }</span>
+        @if (HasSelection)
+        {
+            <button type="button" class="button secondary" aria-controls="lookup" aria-expanded="@(showFinder ? "true" : "false")"
+                    @onclick="() => showFinder = !showFinder">
+                <WorkspaceIcon Name="search" /> @(showFinder ? "Hide search" : "Find a workflow")
+            </button>
+        }
+    </div>
+</header>
 
 @if (Availability.IsAvailable)
 {
-    <CorrelationCatalogPicker Selected="OnSelectedAsync" SelectedId="@(Guid.TryParse(loadedId, out var selectedCorrelation) ? selectedCorrelation : (Guid?)null)" Disabled="@busy" />
-    <div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <p class="mb-5 max-w-3xl text-sm leading-6 text-slate-600">
-            Or enter a known correlation id to trace one workflow. Every event carrying that id comes back in one list, across
-            every stream and every tenant, oldest first, with the process manager's own rows beside the aggregate
-            events that drove them.
-        </p>
-
-        <label class="block pb-4">
-            <span class="block pb-2 text-sm font-semibold text-slate-800">Correlation id</span>
-            <input @bind="correlationId" disabled="@busy"
-                   class="block w-full max-w-2xl rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm text-slate-900 shadow-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-200"
-                   placeholder="0f8fad5b-07d0-4015-b9d0-63e8e9e7d6f8" />
-        </label>
-
-        <button type="button" @onclick="OnTraceAsync" disabled="@busy"
-                class="rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-            Trace correlation
-        </button>
-    </div>
+    <form id="lookup" hidden="@(HasSelection && !showFinder)" class="panel finder" @onsubmit="OnTraceAsync" @onsubmit:preventDefault>
+        <div class="lookup">
+            <label>Correlation ID
+                <input @bind="correlationId" disabled="@busy" class="mono" placeholder="0f8fad5b-07d0-4015-b9d0-63e8e9e7d6f8" />
+            </label>
+            <button type="submit" class="button" disabled="@busy">Trace correlation</button>
+        </div>
+        <button type="button" class="catalog-toggle text-action" disabled="@busy" aria-expanded="@(catalogOpen ? "true" : "false")"
+                aria-controls="catalog" @onclick="() => catalogOpen = !catalogOpen">Browse correlations</button>
+        <div id="catalog" hidden="@(!catalogOpen)">
+            <CorrelationCatalogPicker IsOpen="@catalogOpen" Selected="OnSelectedAsync" Disabled="@busy"
+                SelectedId="@(Guid.TryParse(loadedId, out var selectedCorrelation) ? selectedCorrelation : (Guid?)null)" />
+        </div>
+    </form>
 }
 else
 {
-    @* The Correlation-ID Tracer is unavailable on this event store (KurrentDB has no cross-stream
-       correlation-id index). The notice names the reason and the page renders no trace control, so the
-       defense-in-depth throwing reader behind the seam is never reached. *@
-    <div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <p class="pb-4 font-medium text-red-700">Correlation tracing is not available on this deployment's event store.</p>
-        <p class="mb-5 max-w-3xl text-sm leading-6 text-slate-600">@Availability.UnavailableReason</p>
+    <div class="panel inset">
+        <p class="mb-2 font-semibold">Correlation tracing is not available on this deployment's event store.</p>
+        <p class="description">@Availability.UnavailableReason</p>
     </div>
 }
 
 @if (loadedId is not null)
 {
-    <a href="@($"/audit?correlationId={Uri.EscapeDataString(loadedId)}")" class="mt-5 inline-block text-sm font-semibold text-teal-700 underline underline-offset-4">Open audit trail for this workflow</a>
-    <h2 @ref="detailHeading" data-detail-heading tabindex="-1" class="mt-6 break-all text-lg font-semibold text-slate-900 focus:outline-none">Correlation events: <span class="font-mono text-base">@loadedId</span></h2>
+    <div class="result-heading panel-heading">
+        <h2 @ref="detailHeading" data-detail-heading tabindex="-1"><span class="sr-only">Correlation events </span><CopyValue Value="@loadedId" Label="correlation ID" /></h2>
+        @if (view?.Outcome == CorrelationTraceOutcome.Found && Store is not { CanAudit: false })
+        {
+            <a href="@($"/audit?correlationId={Uri.EscapeDataString(loadedId)}")">Open audit trail for this workflow</a>
+        }
+    </div>
 }
 @if (busy)
 {
@@ -84,76 +96,33 @@ else if (view is not null)
         @if (view.Truncated)
         {
             <p role="alert" class="mt-5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800">
-                This trace was cut at the row cap. The rows below are the earliest ones; reading the
-                remainder needs a query tool.
+                This trace reached the row cap. Only the earliest events are shown. Use a query tool to read the rest.
             </p>
         }
-        <div class="mt-6 min-w-0">
-            @for (var i = 0; i < view.Events.Count; i++)
-            {
-                var index = i;
-                var evt = view.Events[index];
-                <div class="mb-5 min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div class="flex flex-wrap gap-x-2 gap-y-1 break-all text-sm text-slate-600">
-                        <span class="font-medium">@KindLabel(evt.Kind)</span>
-                        <span class="pl-2">@evt.StreamId</span>
-                        <span class="pl-2 font-medium">v@(evt.StreamVersion)</span>
-                        <span class="pl-2 font-medium">@evt.EventType</span>
-                        <span class="pl-2">schema @evt.EventVersion</span>
-                        <span class="pl-2">@evt.OccurredUtc.ToString("u")</span>
-                        <span class="pl-2">position @evt.GlobalPosition</span>
-                        <span class="pl-2">tenant @evt.Metadata.Tenant.Value</span>
-                    </div>
-                    <pre class="mt-4 max-w-full overflow-x-auto rounded-lg bg-slate-950 p-4 font-mono text-xs leading-6 text-slate-100" tabindex="0" aria-label="Stored event payload">@evt.PayloadJson</pre>
-                    <button type="button" @onclick="() => ToggleMetadata(index)"
-                            aria-expanded="@(shownMetadata.Contains(index) ? "true" : "false")" aria-controls="event-metadata-@index" class="mt-4 rounded text-sm font-semibold text-teal-700 underline underline-offset-4 hover:text-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600">
-                        @(shownMetadata.Contains(index) ? "Hide metadata" : "Show metadata")
-                    </button>
-                    @if (shownMetadata.Contains(index))
-                    {
-                        <dl id="event-metadata-@index" class="mt-4 space-y-2 break-all rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-700">
-                            <div><dt class="inline font-medium">Correlation id:</dt> <dd class="inline">@evt.Metadata.CorrelationId</dd></div>
-                            <div><dt class="inline font-medium">Causation id:</dt> <dd class="inline">@evt.Metadata.CausationId</dd></div>
-                            <div><dt class="inline font-medium">Actor id:</dt> <dd class="inline">@evt.Metadata.ActorId</dd></div>
-                            <div><dt class="inline font-medium">Source:</dt> <dd class="inline">@evt.Metadata.Source</dd></div>
-                        </dl>
-                    }
-                </div>
-            }
-        </div>
+        <WorkflowTimeline @key="view" Trace="view" />
     }
 }
 
 @code {
+    [CascadingParameter] private ConsoleStore? Store { get; set; }
     [SupplyParameterFromQuery(Name = "correlationId")] public string? LinkedCorrelationId { get; set; }
     private string? lastLinkedId;
     private string? queuedLinkedId;
     protected override async Task OnParametersSetAsync()
     {
-        if (LinkedCorrelationId is null || LinkedCorrelationId == lastLinkedId || disposed) return;
+        if (disposed || !Availability.IsAvailable) return;
+        if (LinkedCorrelationId is null)
+        {
+            lastLinkedId = queuedLinkedId = null;
+            return;
+        }
+        if (LinkedCorrelationId == lastLinkedId) return;
         lastLinkedId = LinkedCorrelationId;
         if (busy) { queuedLinkedId = LinkedCorrelationId; return; }
         correlationId = LinkedCorrelationId;
         await OnTraceAsync();
     }
 
-    // The Correlation-ID Tracer: an operator enters a correlation id and sees every event the workflow
-    // wrote, across streams and across tenants, oldest first. The page depends on the narrow
-    // ICorrelationTracer seam, which owns the parse guard, the sentinel guard, the row cap, and the per-row
-    // family classification; the page renders the outcome the seam returns.
-    //
-    // Each row shows its family, its stream, its scalars, and its tenant without a toggle. The tenant is
-    // deliberately always visible: a chain that crosses tenants is an isolation defect, and it is the
-    // finding this tool exists to reveal, so an operator must not have to go looking for it. Correlation,
-    // causation, actor, and source sit behind the per-row toggle, the Browser's reveal shape.
-    //
-    // The payload renders as the document the store returned. The trace resolves no CLR payload type
-    // (ADR 0043), so what an operator reads here is what the store holds rather than a re-serialization.
-    //
-    // The page is interactive through the host's global <Routes @rendermode="InteractiveServer" />
-    // (App.razor), so it declares no per-page render mode, which would conflict with the inherited one and
-    // throw at render. Authorization is the host fallback gate (ADR 0040), upstream of render, so the page
-    // has no denied branch.
     private string correlationId = string.Empty;
     private CorrelationTraceView? view;
     private bool error;
@@ -163,7 +132,9 @@ else if (view is not null)
     private bool disposed;
     private string? loadedId;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly HashSet<int> shownMetadata = [];
+    private bool catalogOpen = true;
+    private bool showFinder;
+    private bool HasSelection => view?.Outcome == CorrelationTraceOutcome.Found;
 
     private Task OnSelectedAsync(Guid id)
     {
@@ -179,8 +150,9 @@ else if (view is not null)
         focusDetails = true;
         error = false;
         view = null;
-        loadedId = correlationId;
-        shownMetadata.Clear();
+        loadedId = correlationId.Trim();
+        catalogOpen = false;
+        showFinder = false;
         try
         {
             var response = await Tracer.TraceCorrelationAsync(loadedId, lifetime.Token);
@@ -224,15 +196,4 @@ else if (view is not null)
         lifetime.Cancel();
         lifetime.Dispose();
     }
-
-    private void ToggleMetadata(int index)
-    {
-        if (!shownMetadata.Remove(index))
-        {
-            shownMetadata.Add(index);
-        }
-    }
-
-    private static string KindLabel(TracedEventKind kind)
-        => kind == TracedEventKind.ProcessManager ? "Process manager" : "Aggregate";
 }

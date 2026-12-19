@@ -7,15 +7,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <base href="/" />
     <title>Orders workspace</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="/workspace.css?v=20261007-studio" />
-    <link rel="stylesheet" href="/operations.css?v=20261007-studio" />
-    <link rel="stylesheet" href="/order-story.css?v=20261007-studio" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <SharedStyles />
+    <link rel="stylesheet" href="/workspace.css" />
+    <link rel="stylesheet" href="/operations.css" />
+    <link rel="stylesheet" href="/order-story.css" />
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>
 
-<body class="bg-stone-50 font-sans antialiased">
+<body class="workspace-shell">
     <Routes @rendermode="InteractiveServer" />
+    <script src="/workspace.js"></script>
     <script src="_framework/blazor.web.js"></script>
 </body>
 

@@ -4,6 +4,7 @@ using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Domain.Sales.ReadModels;
 using EventSourcingCqrs.Domain.SharedKernel;
 using EventSourcingCqrs.Hosts.Web;
+using EventSourcingCqrs.Hosts.Web.Components;
 using EventSourcingCqrs.Hosts.Web.Components.Pages;
 using EventSourcingCqrs.Hosts.Web.Tests.TestDoubles;
 using FluentAssertions;
@@ -32,7 +33,7 @@ public class OrdersPageTests : BunitContext
         var headers = cut.FindAll("th").Select(th => th.TextContent.Trim()).ToList();
         headers.Should().Equal(
             "Order ID", "Status", "Total", "Customer ID",
-            "Placed", "Last Updated", "Returned");
+            "Placed", "Last Updated", "Returned", "History");
     }
 
     [Fact]
@@ -134,7 +135,7 @@ public class OrdersPageTests : BunitContext
     }
 
     [Fact]
-    public void Orders_page_renders_returned_indicator_in_last_column()
+    public void Orders_page_renders_returned_indicator_before_history()
     {
         stubApiClient.EnqueueQueryResult<ListOrders, IReadOnlyList<OrderListRow>>(
             new[] { SampleRow(Guid.NewGuid(), Guid.NewGuid(), isReturned: true) });
@@ -177,6 +178,33 @@ public class OrdersPageTests : BunitContext
         cut.FindAll("tbody tr td:nth-child(4) a")
             .Select(link => link.GetAttribute("href"))
             .Should().Equal(rows.Select(row => $"/customers/{row.CustomerId}"));
+    }
+
+    [Fact]
+    public void Status_and_return_filters_overlap_and_search_accepts_full_and_compact_ids()
+    {
+        var returned = SampleRow(Guid.NewGuid(), Guid.NewGuid(), OrderStatus.Completed, isReturned: true);
+        var other = SampleRow(Guid.NewGuid(), Guid.NewGuid(), OrderStatus.Completed);
+        var cut = Render<OrderList>(p => p.Add(x => x.Rows, new[] { returned, other }).Add(x => x.ShowCustomers, true));
+        cut.Find("select").Change("Returned");
+        cut.FindAll("tbody tr").Should().ContainSingle().Which.TextContent.Should().Contain(returned.OrderId.ToString());
+        cut.FindAll(".filters button").Single(b => b.TextContent.Contains("Completed")).Click();
+        cut.FindAll("tbody tr").Should().HaveCount(2);
+        cut.Find("input").Input(other.CustomerId.ToString("N").ToUpperInvariant());
+        cut.FindAll("tbody tr").Should().ContainSingle().Which.TextContent.Should().Contain(other.OrderId.ToString());
+        cut.Find("input").Input(returned.OrderId.ToString());
+        cut.FindAll("tbody tr").Should().ContainSingle().Which.TextContent.Should().Contain(returned.OrderId.ToString());
+        stubApiClient.CapturedQueries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void The_personal_list_does_not_display_or_match_customer_ids()
+    {
+        var row = SampleRow(Guid.NewGuid(), Guid.NewGuid());
+        var cut = Render<OrderList>(p => p.Add(x => x.Rows, new[] { row }));
+        cut.Markup.Should().NotContain(row.CustomerId.ToString());
+        cut.Find("input").Input(row.CustomerId.ToString());
+        cut.FindAll("tbody tr").Should().BeEmpty();
     }
 
     private static OrderListRow SampleRow(

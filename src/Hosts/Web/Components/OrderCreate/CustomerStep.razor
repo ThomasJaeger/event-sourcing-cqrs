@@ -1,7 +1,7 @@
 @inject IApiClient ApiClient
 @using EventSourcingCqrs.Application.Commands.Sales
 
-<div>
+<form @onsubmit="HandleSubmit" @onsubmit:preventDefault>
     <h2 class="text-lg font-semibold mb-4">Customer</h2>
 
     <div class="mb-4">
@@ -10,28 +10,27 @@
         </label>
         <input id="customerIdInput"
                type="text"
-               class="border border-slate-300 rounded px-3 py-2 w-full max-w-md min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+               placeholder="Enter the customer GUID"
                @bind="customerIdInput"
                @bind:event="oninput"
                disabled="@isDispatching" />
         @if (!string.IsNullOrEmpty(validationMessage))
         {
-            <p class="text-sm text-red-600 mt-1">@validationMessage</p>
+            <p role="alert" class="text-sm text-red-700 mt-1">@validationMessage</p>
         }
     </div>
 
     @if (!string.IsNullOrEmpty(failureMessage))
     {
-        <p class="text-sm text-red-600 mb-3">@failureMessage</p>
+        <p role="alert" class="text-sm text-red-700 mb-3">@failureMessage</p>
     }
 
-    <button type="button"
-            class="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-            @onclick="HandleSubmit"
+    <button type="submit"
+            class="button"
             disabled="@(!CanSubmit)">
         @(isDispatching ? "Starting order..." : "Start order")
     </button>
-</div>
+</form>
 
 @code {
     [Parameter, EditorRequired] public Guid OrderId { get; set; }
@@ -48,6 +47,7 @@
 
     private async Task HandleSubmit()
     {
+        if (!CanSubmit) return;
         validationMessage = null;
         failureMessage = null;
 

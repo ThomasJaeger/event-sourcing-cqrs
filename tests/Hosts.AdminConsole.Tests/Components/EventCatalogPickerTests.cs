@@ -61,6 +61,30 @@ public class EventCatalogPickerTests : BunitContext
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void A_linked_result_loads_the_catalog_only_when_opened_and_preserves_its_page(bool correlations)
+    {
+        var path = correlations ? "/correlations?correlationId=" : "/streams?streamId=";
+        Services.GetRequiredService<NavigationManager>().NavigateTo(path + Uri.EscapeDataString(Id(correlations)));
+        var cut = RenderTool(correlations);
+        details.Inputs.Should().Equal(Id(correlations));
+        catalog.Cursors.Should().BeEmpty();
+        cut.Find("#lookup").HasAttribute("hidden").Should().BeTrue();
+
+        cut.Find("button[aria-controls='lookup']").Click();
+        cut.Find(".catalog-toggle").Click();
+        catalog.PageSizes.Should().Equal(25);
+        Button(cut, "Next").Click();
+        Select(cut).Click();
+        cut.Find("#lookup").HasAttribute("hidden").Should().BeTrue();
+        cut.Find("button[aria-controls='lookup']").Click();
+        cut.Find(".catalog-toggle").Click();
+        Select(cut).TextContent.Should().Contain(Id(correlations, second: true));
+        catalog.Cursors.Should().Equal(null, Id(correlations));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Next_previous_and_refresh_use_exclusive_cursors_and_restart_at_the_first_page(bool correlations)
     {
         var cut = RenderTool(correlations);

@@ -19,8 +19,34 @@ public class CancelOrderInteractionTests : BunitContext
         Services.AddSingleton<IApiClient>(stubApiClient);
     }
 
+    private static void ConfirmCancellation(IRenderedComponent<CancelOrderButton> cut)
+    {
+        cut.Find("button").Click();
+        cut.Find("#cancellation-reason").Input("  Customer requested a later delivery  ");
+        cut.Find("[data-confirm-cancel]").Click();
+    }
+
     [Fact]
-    public void Clicking_cancel_dispatches_CancelOrder_with_route_OrderId()
+    public void Opening_the_dialog_or_keeping_the_order_does_not_cancel_it()
+    {
+        var cut = Render<CancelOrderButton>(p => p
+            .Add(x => x.OrderId, Guid.NewGuid())
+            .Add(x => x.OnDispatched, () => Task.CompletedTask));
+
+        cut.Find("button").Click();
+        cut.Find("#cancellation-reason").Input("   ");
+        cut.Find("[data-confirm-cancel]").HasAttribute("disabled").Should().BeTrue();
+        cut.Find("#cancellation-reason").Input("Changed my mind");
+        cut.Find("[data-dismiss]").Click();
+
+        cut.FindAll("dialog").Should().BeEmpty();
+        stubApiClient.CapturedCommands.Should().BeEmpty();
+        cut.Find("button").Click();
+        cut.Find("[data-confirm-cancel]").HasAttribute("disabled").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Confirming_cancel_dispatches_CancelOrder_with_route_OrderId()
     {
         var orderId = Guid.NewGuid();
         stubApiClient.EnqueueCommandResult(typeof(CancelOrder),
@@ -30,15 +56,16 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, orderId)
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         var captured = stubApiClient.CapturedCommands.Should().ContainSingle().Subject;
-        captured.Command.Should().BeOfType<CancelOrder>()
-            .Which.OrderId.Should().Be(orderId);
+        var command = captured.Command.Should().BeOfType<CancelOrder>().Which;
+        command.OrderId.Should().Be(orderId);
+        command.Reason.Should().Be("Customer requested a later delivery");
     }
 
     [Fact]
-    public void Clicking_cancel_passes_idempotency_key()
+    public void Confirming_cancel_passes_idempotency_key()
     {
         stubApiClient.EnqueueCommandResult(typeof(CancelOrder),
             new CommandAcceptedResponse(DateTime.UtcNow));
@@ -47,14 +74,14 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         stubApiClient.CapturedCommands.Should().ContainSingle()
             .Which.IdempotencyKey.Should().NotBeNullOrWhiteSpace();
     }
 
     [Fact]
-    public void Clicking_cancel_transitions_to_pending_state()
+    public void Confirming_cancel_transitions_to_pending_state()
     {
         stubApiClient.EnqueueCommandResult(typeof(CancelOrder),
             new CommandAcceptedResponse(DateTime.UtcNow));
@@ -63,13 +90,13 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancelling...");
     }
 
     [Fact]
-    public void Clicking_cancel_invokes_OnDispatched_callback_on_success()
+    public void Confirming_cancel_invokes_OnDispatched_callback_on_success()
     {
         stubApiClient.EnqueueCommandResult(typeof(CancelOrder),
             new CommandAcceptedResponse(DateTime.UtcNow));
@@ -83,7 +110,7 @@ public class CancelOrderInteractionTests : BunitContext
                 return Task.CompletedTask;
             }));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         callbackFired.Should().BeTrue();
     }
@@ -101,7 +128,7 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancel failed");
         cut.Markup.Should().Contain("Reason is required");
@@ -117,7 +144,7 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancel failed");
         cut.Markup.Should().Contain("already shipped");
@@ -132,7 +159,7 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancel failed");
         cut.Markup.Should().Contain("Refresh");
@@ -148,7 +175,7 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancel failed");
         cut.Markup.Should().Contain("Something went wrong");
@@ -170,7 +197,7 @@ public class CancelOrderInteractionTests : BunitContext
             .Add(x => x.OrderId, Guid.NewGuid())
             .Add(x => x.OnDispatched, () => Task.CompletedTask));
 
-        cut.Find("button").Click();
+        ConfirmCancellation(cut);
 
         cut.Markup.Should().Contain("Cancel failed");
         cut.Markup.Should().Contain("The Idempotency-Key header is required.");

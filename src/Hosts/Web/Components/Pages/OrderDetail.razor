@@ -1,4 +1,5 @@
 @page "/orders/{OrderId:guid}"
+@attribute [Authorize]
 @using EventSourcingCqrs.Application
 @using EventSourcingCqrs.Application.Queries.Sales
 @using EventSourcingCqrs.Domain.Sales
@@ -16,10 +17,9 @@
     <a href="/orders">Orders</a>
     <span aria-hidden="true">/</span><span>Order details</span>
 </nav>
-<header class="story-heading">
+<header class="page-heading">
     <div class="min-w-0">
-        <p class="story-eyebrow">The whole story, in one place</p>
-        <h1 class="focus:outline-none">Order details <span class="story-order-id">@OrderId</span></h1>
+        <h1 class="focus:outline-none">Order details <span class="story-order-id mono">@OrderId</span></h1>
     </div>
     @if (!loading && detail is not null)
     {
@@ -37,21 +37,16 @@ else if (detail is null)
 }
 else
 {
-    <section aria-label="Order summary" class="story-summary">
+    <section aria-label="Order summary" class="story-summary panel inset">
         <div class="story-summary-main">
             <div>
                 <p class="story-eyebrow">Current status</p>
-                <p class="story-status" data-status="@detail.Header.Status">@detail.Header.Status</p>
+                <p class="status" data-status="@detail.Header.Status">@detail.Header.Status</p>
             </div>
             <div class="story-total">
                 <p>Order total</p>
                 <p class="story-amount">@(detail.Header.Total?.ToString() ?? "N/A")</p>
             </div>
-            <svg class="story-parcel" viewBox="0 0 120 120" fill="none" aria-hidden="true" focusable="false">
-                <circle cx="60" cy="60" r="57" fill="currentColor" opacity=".1" />
-                <path d="M27 44 60 26l33 18v37L60 99 27 81V44Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
-                <path d="m27 44 33 18 33-18M60 62v37M43 35l33 18v17l-10 6V58" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
-            </svg>
         </div>
         <div class="story-summary-meta">
             <div>
@@ -66,20 +61,20 @@ else
     </section>
 
     <div class="story-actions">
-        <a href="@($"/orders/{OrderId}/history")" class="story-history-link">
+        <a href="@($"/orders/{OrderId}/history")" class="button">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6m3-4v6l4 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            <span>View order history</span><span aria-hidden="true">↗</span>
+            <span>View order history</span>
         </a>
         @if (detail.Header.Status == OrderStatus.Placed)
         {
             <div class="story-cancel">
-                <CancelOrderButton @ref="cancelButton" OrderId="@detail.Header.OrderId" OnDispatched="OnCancelDispatched" />
+                <CancelOrderButton @key="detail.Header.OrderId" @ref="cancelButton" OrderId="@detail.Header.OrderId" OnDispatched="OnCancelDispatched" />
             </div>
         }
     </div>
 
     <div class="story-detail-grid">
-        <section class="story-items">
+        <section class="story-items panel inset">
             <div class="story-section-heading"><h2>Line Items</h2><span class="story-count">@detail.Lines.Count @(detail.Lines.Count == 1 ? "item" : "items")</span></div>
             @if (detail.Lines.Count == 0)
             {
@@ -110,8 +105,8 @@ else
                 </div>
             }
         </section>
-        <section class="story-activity">
-            <div class="story-section-heading"><h2>Order activity</h2><span class="story-activity-mark" aria-hidden="true">↳</span></div>
+        <section class="story-activity panel inset">
+            <div class="story-section-heading"><h2>Order activity</h2></div>
             <ul class="story-timeline">
                 @foreach (var entry in detail.Timeline)
                 {

@@ -109,6 +109,10 @@ public sealed class OrderCreatePageTests : BunitContext
 
         cut.Markup.Should().Contain("Customer ID");
         cut.Markup.Should().NotContain("No line items yet");
+        cut.FindAll("#customerIdInput").Should().BeEmpty();
+        cut.Find("button").Click();
+        cut.Find("#skuInput").Should().NotBeNull();
+        stubApiClient.CapturedCommands.Select(c => c.Command).OfType<DraftOrder>().Should().ContainSingle();
     }
 
     [Fact]
@@ -164,6 +168,8 @@ public sealed class OrderCreatePageTests : BunitContext
         AddLine(cut, "SKU-1", "1", "10");
 
         cut.Markup.Should().Contain("That SKU is discontinued.");
+        cut.Find("#skuInput").GetAttribute("value").Should().Be("SKU-1");
+        cut.Find("#unitPriceInput").GetAttribute("value").Should().Be("10");
         cut.Markup.Should().Contain("No line items yet");
     }
 
@@ -217,10 +223,10 @@ public sealed class OrderCreatePageTests : BunitContext
         AddLine(cut, "SKU-1", "1", "10");
 
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Continue to shipping").Click();
-        cut.Find("#streetInput").Change("1 Main St");
-        cut.Find("#cityInput").Change("Springfield");
-        cut.Find("#postalCodeInput").Change("12345");
-        cut.Find("#countryInput").Change("USA");
+        cut.Find("#streetInput").Input("1 Main St");
+        cut.Find("#cityInput").Input("Springfield");
+        cut.Find("#postalCodeInput").Input("12345");
+        cut.Find("#countryInput").Input("USA");
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Sav")).Click();
 
         cut.Markup.Should().Contain("Review and place");
@@ -247,7 +253,7 @@ public sealed class OrderCreatePageTests : BunitContext
 
     private static void AddLine(IRenderedComponent<OrderCreatePage> cut, string sku, string quantity, string unitPrice)
     {
-        cut.Find("#skuInput").Change(sku);
+        cut.Find("#skuInput").Input(sku);
         cut.Find("#quantityInput").Change(quantity);
         cut.Find("#unitPriceInput").Change(unitPrice);
         cut.FindAll("button").Single(b => b.TextContent.Trim().StartsWith("Add")).Click();

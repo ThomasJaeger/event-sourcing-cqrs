@@ -1,0 +1,12 @@
+<span class="copy-value" @key="Value">
+    <span class="mono" data-copy-source>@Value</span>
+    <button type="button" class="icon-button" data-copy aria-label="Copy @Label" title="Copy @Label">
+        <WorkspaceIcon Name="copy" />
+    </button>
+    <span class="copy-result" role="status"></span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+}

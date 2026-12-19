@@ -1,0 +1,12 @@
+@if (Links?.Inspect(StreamId, Version) is { } url)
+{
+    <a href="@url" target="_blank" rel="noopener noreferrer" class="inspect-link">
+        Inspect in Admin <span aria-hidden="true">↗</span><span class="sr-only"> (opens a new tab)</span>
+    </a>
+}
+
+@code {
+    [CascadingParameter] public AdminConsoleLinks? Links { get; set; }
+    [Parameter] public string? StreamId { get; set; }
+    [Parameter, EditorRequired] public int Version { get; set; }
+}

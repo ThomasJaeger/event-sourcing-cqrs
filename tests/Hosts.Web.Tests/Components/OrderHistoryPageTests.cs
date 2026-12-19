@@ -4,6 +4,9 @@ using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Domain.SharedKernel;
+using EventSourcingCqrs.Domain.Sales.ReadModels;
+using EventSourcingCqrs.Hosts.Web.Components;
+using EventSourcingCqrs.Hosts.Web.Components.History;
 using EventSourcingCqrs.Hosts.Web.Components.Pages;
 using EventSourcingCqrs.Hosts.Web.Authentication;
 using FluentAssertions;
@@ -19,6 +22,72 @@ public class OrderHistoryPageTests : BunitContext
     private readonly HistoryClient client = new();
 
     public OrderHistoryPageTests() => Services.AddSingleton<IApiClient>(client);
+
+    [Fact]
+    public void The_worklist_loads_history_on_demand_and_keeps_the_tenant_and_selected_version_in_the_console_link()
+    {
+        var stream = $"order:{Guid.NewGuid():N}:{OrderId:N}";
+        var history = History() with { InspectionStreamId = stream };
+        client.Results.Enqueue(history);
+        var row = new OrderListRow(OrderId, CustomerId, OrderStatus.Cancelled, history.Steps[^1].Total,
+            history.Steps[2].OccurredUtc, history.Steps[3].OccurredUtc, false, null);
+        var cut = Render<OrderList>(p => p.Add(x => x.Rows, new[] { row })
+            .AddCascadingValue(new AdminConsoleLinks("https://operators.example/console")));
+        client.OrderIds.Should().BeEmpty();
+
+        cut.Find(".preview-order").Click();
+        cut.Find(".order-change").TextContent.Should().Contain("Placed").And.Contain("Cancelled").And.Contain("Unchanged");
+        cut.Find("a.inspect-link").GetAttribute("href").Should().Be(
+            $"https://operators.example/console/streams?streamId={Uri.EscapeDataString(stream)}&version=4");
+        cut.FindAll(".order-steps button")[1].Click();
+        cut.Find(".step-time").TextContent.Should().Contain("Step 2 of 4");
+        cut.Find("a.inspect-link").GetAttribute("href").Should().EndWith("&version=2");
+        cut.Find("#order-preview a[href*='/history?']").GetAttribute("href").Should().Be($"/orders/{OrderId}/history?version=2");
+        client.OrderIds.Should().Equal(OrderId);
+        client.CommandCount.Should().Be(0);
+
+        cut.Find("input[type='search']").Input("no match");
+        cut.FindAll("#order-preview").Should().BeEmpty();
+        cut.Find(".empty button").Click();
+        cut.Find(".preview-order").GetAttribute("aria-expanded").Should().Be("false");
+    }
+
+    [Fact]
+    public void The_step_picker_reaches_every_version_and_requires_an_authorized_link_target()
+    {
+        var source = History();
+        var steps = Enumerable.Range(1, 12)
+            .Select(i => source.Steps[0] with { Version = i, Description = $"Change {i}" }).ToArray();
+        var cut = Render<OrderSteps>(p => p.Add(x => x.History, source with { Steps = steps })
+            .AddCascadingValue(new AdminConsoleLinks("https://operators.example/")));
+        cut.FindAll(".order-steps button").Should().HaveCount(5);
+        cut.Find(".step-time").TextContent.Should().Contain("Step 12 of 12");
+        cut.Find("select").Change("0");
+        cut.Find(".step-time").TextContent.Should().Contain("Step 1 of 12");
+        cut.Find(".order-steps button[aria-pressed=true]").TextContent.Should().Contain("Drafted");
+        cut.FindAll(".inspect-link").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Comparing_a_preview_keeps_the_selected_change_and_reuses_the_capture_on_navigation()
+    {
+        var navigation = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        var url = $"/orders/{OrderId}/history?version=";
+        navigation.NavigateTo(url + "3");
+        client.Results.Enqueue(History());
+        var cut = Render<OrderHistory>(p => p.Add(x => x.OrderId, OrderId));
+        cut.Find("#earlier-step").GetAttribute("value").Should().Be("2");
+        cut.Find("#later-step").GetAttribute("value").Should().Be("3");
+
+        await cut.InvokeAsync(() => navigation.NavigateTo(url + "1"));
+        cut.WaitForAssertion(() => cut.Find("#earlier-step").GetAttribute("value").Should().Be("1"));
+        cut.Find("#later-step").GetAttribute("value").Should().Be("2");
+
+        await cut.InvokeAsync(() => navigation.NavigateTo(url + "999"));
+        cut.WaitForAssertion(() => cut.Find("[role=alert]").TextContent.Should().Contain("not found"));
+        cut.Find("#later-step").GetAttribute("value").Should().Be("4");
+        client.OrderIds.Should().Equal(OrderId);
+    }
 
     [Fact]
     public void History_compares_the_last_two_recorded_steps_without_command_controls()

@@ -46,7 +46,7 @@ internal sealed class WebOperatorAccount
         if (!RedirectHttpResult.IsLocalUrl(returnUrl))
             return Results.BadRequest("The return URL must be local.");
         if (!_password.Verify(form["password"].ToString()))
-            return Results.Unauthorized();
+            return Page(context, antiforgery, returnUrl, "The password was not accepted.", StatusCodes.Status401Unauthorized);
 
         var identity = new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, _actorId.ToString())], OperatorPassword.AuthenticationScheme);

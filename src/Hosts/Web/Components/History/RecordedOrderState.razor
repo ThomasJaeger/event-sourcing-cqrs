@@ -1,6 +1,6 @@
 @using EventSourcingCqrs.Application.Queries.Sales
 
-<section aria-label="@($"{Label} order details")" class="story-recorded-state" data-moment="@Label">
+<section aria-label="@($"{Label} order details")" class="story-recorded-state panel inset" data-moment="@Label">
     <div class="story-state-heading">
         <div class="story-section-heading"><p class="story-eyebrow">@Label</p><span class="story-state-step" aria-hidden="true">@Step.Version.ToString("D2")</span></div>
         <h2>Step @Step.Version</h2>
@@ -8,7 +8,7 @@
         <p class="story-timestamp">@Step.OccurredUtc.ToString("dd MMM yyyy, HH:mm:ss 'UTC'")</p>
     </div>
     <dl class="story-state-facts">
-        <div><dt>Status</dt><dd><span class="story-status" data-status="@Step.Snapshot.Status">@Step.Snapshot.Status</span></dd></div>
+        <div><dt>Status</dt><dd><span class="status" data-status="@Step.Snapshot.Status">@Step.Snapshot.Status</span></dd></div>
         <div><dt>Order total</dt><dd class="story-state-total">@Step.Total</dd></div>
         <div class="story-state-address"><dt>Shipping address</dt><dd>@OrderHistoryComparison.FormatAddress(Step.Snapshot.ShippingAddress)</dd></div>
     </dl>

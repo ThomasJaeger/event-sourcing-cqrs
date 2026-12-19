@@ -37,6 +37,9 @@ var apiBaseUrl = builder.Configuration["API_BASE_URL"]
 var signingSecret = builder.Configuration["FORWARDED_IDENTITY_SIGNING_SECRET"]
     ?? throw new InvalidOperationException("FORWARDED_IDENTITY_SIGNING_SECRET is not set.");
 
+// Links carry only the selected stream and version. The console has its own sign-in.
+builder.Services.AddSingleton(new AdminConsoleLinks(builder.Configuration["ADMIN_CONSOLE_BASE_URL"]));
+
 // Validate the configured operator before the host starts accepting requests.
 var operatorAccount = new WebOperatorAccount(builder.Configuration);
 

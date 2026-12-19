@@ -1,0 +1,53 @@
+@using System.Text.Json
+
+<div class="payload-block">
+    <div class="panel-heading">
+        <span class="description">@Label</span>
+        @if (canFormat)
+        {
+            <button type="button" class="text-action" @onclick="ToggleFormat">
+                @(pretty ? "Show original text" : "Format JSON")
+            </button>
+        }
+    </div>
+    <pre class="payload" aria-label="@Label" tabindex="0">@(pretty && formatted is not null ? formatted : Value)</pre>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+    [Parameter] public bool InitiallyFormatted { get; set; } = true;
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+    private string? lastValue;
+    private string? formatted;
+    private bool pretty;
+    private bool canFormat;
+
+    protected override void OnParametersSet()
+    {
+        if (lastValue == Value) return;
+        lastValue = Value;
+        formatted = null;
+        canFormat = true;
+        pretty = false;
+        if (InitiallyFormatted) ToggleFormat();
+    }
+
+    private void ToggleFormat()
+    {
+        pretty = !pretty;
+        if (!pretty || formatted is not null) return;
+        try
+        {
+            using var source = JsonDocument.Parse(Value);
+            formatted = JsonSerializer.Serialize(source.RootElement, Indented);
+            canFormat = formatted != Value;
+        }
+        catch (JsonException)
+        {
+            // Even when a document cannot be formatted, the source text is evidence.
+            canFormat = false;
+        }
+    }
+}

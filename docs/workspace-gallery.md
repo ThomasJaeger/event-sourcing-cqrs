@@ -1,205 +1,204 @@
 # Workspace gallery
 
-Explore the business screens and the operations console from the current application on `main`.
-These captures show webpage content using the running PostgreSQL demo. Desktop views are 1440 pixels wide;
-phone views are 390 pixels wide. Open an image to see it at full size.
+Follow the same $29.97 order from the Orders workspace to the event that explains its cancellation.
+These screenshots come from the running PostgreSQL demo. The desktop viewport is 1440 pixels wide and the phone viewport is 390 pixels wide.
 
 [Orders workspace](#orders-workspace) · [Operations console](#operations-console) · [Phone views](#phone-views)
 
-To run the application, follow the [setup instructions](../README.md#running-it).
-For a demonstration that connects business actions with their recorded history, use the
-[demo guide](event-sourcing-demo-guide.md).
+To try the example, follow the [setup instructions](../README.md#running-it) and the
+[demo walkthrough](event-sourcing-demo-guide.md).
 
 ## Orders workspace
 
-The overview connects orders, inventory, and activity, with a short walkthrough for comparing an order's history.
+Select a row or its history button to open the timeline. Step 5 shows that the status changed from Placed to Cancelled and the total stayed at $29.97. Filters and ID search apply to the loaded page.
 
-![Orders workspace overview with navigation, task cards, and an order-history walkthrough](ui-previews/2026-10-07-studio/business-home-desktop.png)
+![Selected order, five recorded steps and the change at cancellation](ui-previews/2026-12-19/orders-desktop.png)
 
 <details>
-<summary>Orders</summary>
+<summary>Guide and My orders</summary>
 
-Review the displayed orders, their statuses, totals, and latest updates. Summary counts describe the loaded page.
+The guide walks through a cancellation. My orders shows the orders available to the signed-in account and the state of its live subscription.
 
-![Orders list with status summaries and links to individual orders](ui-previews/2026-10-07-studio/orders-desktop.png)
+![Workspace guide with the cancellation walkthrough](ui-previews/2026-12-19/business-home-desktop.png)
+
+![Orders for the signed-in account with filters and live connection status](ui-previews/2026-12-19/my-orders-desktop.png)
 
 </details>
 
 <details>
-<summary>My orders</summary>
+<summary>Order details and comparison</summary>
 
-View the orders available to the signed-in account.
+The order page includes payment and delivery activity. Compare two steps to check the order's status, line items, shipping address and total without changing it.
 
-![My orders with account-specific order totals and statuses](ui-previews/2026-10-07-studio/my-orders-desktop.png)
+![Cancelled order with items and activity](ui-previews/2026-12-19/order-detail-desktop.png)
+
+![Order before and after cancellation with the changed status highlighted](ui-previews/2026-12-19/business-history-desktop.png)
 
 </details>
 
 <details>
 <summary>Inventory and adjustments</summary>
 
-Check on-hand and reserved stock, create an inventory record, or enter an adjustment with its reason. The dialog captures show the forms before submission.
+Check the available, reserved and on-hand quantities. The forms show how to create a SKU and enter a stock adjustment with a reason.
 
-![Inventory quantities with reserved-stock bars](ui-previews/2026-10-07-studio/inventory-desktop.png)
+![Stock levels by SKU](ui-previews/2026-12-19/inventory-desktop.png)
 
-![Create inventory form for a new SKU](ui-previews/2026-10-07-studio/inventory-create-dialog.png)
+![Create inventory for a new SKU](ui-previews/2026-12-19/inventory-create-dialog.png)
 
-![Inventory adjustment form with quantity and reason fields](ui-previews/2026-10-07-studio/inventory-adjust-dialog.png)
-
-</details>
-
-<details>
-<summary>Order details</summary>
-
-Read the current status and total alongside line items and the recorded activity timeline.
-
-![Cancelled order details with total, line items, and activity timeline](ui-previews/2026-10-07-studio/order-detail-desktop.png)
+![Stock adjustment with quantity and reason](ui-previews/2026-12-19/inventory-adjust-dialog.png)
 
 </details>
 
 <details>
-<summary>Order history</summary>
+<summary>Create and cancel an order</summary>
 
-Compare two recorded steps and see the changes to status, line items, address, and total. Viewing history leaves the current order unchanged.
+In this separate example, the operator reviews a $25.00 order before placing it. Cancelling an eligible order requires a reason and confirmation.
 
-![Earlier and later order states with the placed-to-cancelled change highlighted](ui-previews/2026-10-07-studio/business-history-desktop.png)
+![Customer step of the four-step order form](ui-previews/2026-12-19/new-order-desktop.png)
 
-</details>
+![Shipping address, items and total ready for review](ui-previews/2026-12-19/new-order-review-desktop.png)
 
-<details>
-<summary>Create an order</summary>
-
-Move through customer, line items, shipping, and review. This capture shows the first step.
-
-![New order form with a four-step progress strip](ui-previews/2026-10-07-studio/new-order-desktop.png)
+![Confirmation dialog with a cancellation reason](ui-previews/2026-12-19/order-cancellation-desktop.png)
 
 </details>
 
 <details>
 <summary>Order activity</summary>
 
-Inspect the latest reported throughput reading and its timestamp.
+Read the last reported rate of order updates and the time of that reading.
 
-![Order activity view with the latest reported updates-per-minute reading](ui-previews/2026-10-07-studio/order-activity-desktop.png)
+![Latest throughput reading and update time](ui-previews/2026-12-19/order-activity-desktop.png)
 
 </details>
 
 ## Operations console
 
-The console connects audit evidence, event inspection, reconstructed history, workflow tracing, and projection recovery.
+With console access and an [Admin address configured](../README.md#running-it), **Inspect in Admin** opens the selected order version in a separate tab. The console checks its own sign-in. The **Change** view explains what the event did to the order.
 
-![Operations console overview with six investigation and recovery tools](ui-previews/2026-10-07-studio/admin-home-desktop.png)
+![OrderCancelled at version 5, with the prior status and unchanged order total](ui-previews/2026-12-19/admin-stream-events-desktop.png)
+
+<details>
+<summary>Overview and event catalog</summary>
+
+Enter a stream ID directly or use the catalog to find a stream. A bare order ID uses the default tenant.
+
+![Console overview with investigation tools and separate read-model controls](ui-previews/2026-12-19/admin-home-desktop.png)
+
+![Available stream IDs, event counts and dates](ui-previews/2026-12-19/admin-streams-desktop.png)
+
+</details>
+
+<details>
+<summary>Event metadata and JSON</summary>
+
+Use the metadata to identify the tenant, actor and correlation. The JSON view shows the event as interpreted by the current schema. The original documents are available in Audit.
+
+![Recorded metadata for the selected version](ui-previews/2026-12-19/admin-metadata-desktop.png)
+
+![Interpreted OrderCancelled payload](ui-previews/2026-12-19/admin-json-desktop.png)
+
+</details>
+
+<details>
+<summary>Workflow trace</summary>
+
+The five milestones explain why the order was cancelled and the payment authorization was voided. **All events** includes the five intermediate process-manager steps. Partial traces and correlations spanning multiple tenants always show all available events.
+
+![Correlation catalog with event, stream and tenant counts](ui-previews/2026-12-19/admin-correlations-desktop.png)
+
+![Reservation failure followed by order cancellation and payment void](ui-previews/2026-12-19/admin-correlation-trace-desktop.png)
+
+![All ten events for the same correlation in recorded order](ui-previews/2026-12-19/admin-correlation-all-desktop.png)
+
+</details>
 
 <details>
 <summary>Audit explorer</summary>
 
-Filter recorded changes by stream, actor, tenant, or correlation. Expand an event to read the original stored JSON and metadata. These views follow a cancelled order.
+Filter by stream, actor, tenant or correlation. Expand **Stored JSON** to inspect the original payload and metadata.
 
-![Audit explorer filtered to one order stream](ui-previews/2026-10-07-studio/admin-audit-desktop.png)
+![Audit trail of the cancelled order](ui-previews/2026-12-19/admin-audit-desktop.png)
 
-![Cancellation event with its recorded reason and raw event evidence](ui-previews/2026-10-07-studio/admin-audit-evidence-desktop.png)
-
-</details>
-
-<details>
-<summary>Event streams</summary>
-
-Pick a stream ID from the catalog, then inspect its ordered events and interpreted payloads.
-
-![Event stream catalog with selectable stream IDs](ui-previews/2026-10-07-studio/admin-streams-desktop.png)
-
-![Selected order stream with event versions and payloads](ui-previews/2026-10-07-studio/admin-stream-events-desktop.png)
+![Stored cancellation reason and event metadata](ui-previews/2026-12-19/admin-audit-evidence-desktop.png)
 
 </details>
 
 <details>
-<summary>Correlation trace</summary>
+<summary>Compare order history</summary>
 
-Choose a correlation ID and follow its events across aggregate and process-manager streams. The detail view preserves the tenant context.
+Reconstruct the state after versions 4 and 5 using the aggregate's event handlers.
 
-![Correlation catalog with counts of events, streams, and tenants](ui-previews/2026-10-07-studio/admin-correlations-desktop.png)
-
-![Selected cancellation workflow with correlated aggregate and process-manager events](ui-previews/2026-10-07-studio/admin-correlation-trace-desktop.png)
+![Placed and cancelled order states side by side](ui-previews/2026-12-19/admin-order-history-desktop.png)
 
 </details>
 
 <details>
-<summary>Order replay lab</summary>
+<summary>Projection status and rebuild</summary>
 
-Reconstruct two order versions from their recorded events and compare the resulting states without changing the live data.
+Compare each checkpoint with the event-store head. The position gap measures distance between two positions. A separate screen lets an operator review and confirm a rebuild of one tenant's order-throughput view.
 
-![Order replay lab comparing the placed and cancelled versions of an order](ui-previews/2026-10-07-studio/admin-order-history-desktop.png)
+![Projection checkpoints and position gaps](ui-previews/2026-12-19/admin-projections-desktop.png)
 
-</details>
-
-<details>
-<summary>Projection status</summary>
-
-Compare projection checkpoints with the event-store head. Positions behind describes a position gap, not a count of missing events.
-
-![Projection checkpoints, event-store head, and position gaps](ui-previews/2026-10-07-studio/admin-projections-desktop.png)
-
-</details>
-
-<details>
-<summary>Rebuild a view</summary>
-
-Review the tool for rebuilding one tenant's order-throughput view from its events. This screenshot shows the entry form before review and confirmation.
-
-![Tenant-specific order-throughput rebuild entry form](ui-previews/2026-10-07-studio/admin-rebuild-desktop.png)
+![Tenant-specific rebuild form before review and confirmation](ui-previews/2026-12-19/admin-rebuild-desktop.png)
 
 </details>
 
 ## Phone views
 
-Navigation and cards adapt to the narrower viewport. Wider data tables scroll inside their containers.
-Expand a view below to inspect the phone layout.
+On a narrow screen, history appears below the order list and event details appear below the version selector. Wide tables scroll within their own panels.
 
 <details>
-<summary>Orders overview</summary>
+<summary>Orders and history preview</summary>
 
-<img src="ui-previews/2026-10-07-studio/business-home-phone.png" width="390" alt="Orders overview at a phone viewport width" />
+<img src="ui-previews/2026-12-19/orders-phone.png" width="390" alt="Order list with the selected order's recorded steps" />
 
 </details>
-
 <details>
-<summary>Order list</summary>
+<summary>Compare two steps</summary>
 
-<img src="ui-previews/2026-10-07-studio/orders-phone.png" width="390" alt="Order list at a phone viewport width" />
+<img src="ui-previews/2026-12-19/business-history-phone.png" width="390" alt="Placed and cancelled versions on a phone" />
 
 </details>
+<details>
+<summary>New order</summary>
 
+<img src="ui-previews/2026-12-19/new-order-phone.png" width="390" alt="Customer step of the new order form" />
+
+</details>
 <details>
 <summary>Inventory</summary>
 
-<img src="ui-previews/2026-10-07-studio/inventory-phone.png" width="390" alt="Inventory at a phone viewport width" />
+<img src="ui-previews/2026-12-19/inventory-phone.png" width="390" alt="Available and reserved inventory on a phone" />
 
 </details>
-
 <details>
-<summary>Order history</summary>
+<summary>Stock adjustment</summary>
 
-<img src="ui-previews/2026-10-07-studio/business-history-phone.png" width="390" alt="Order history at a phone viewport width" />
+<img src="ui-previews/2026-12-19/inventory-adjust-dialog-phone.png" width="390" alt="Stock adjustment dialog on a phone" />
 
 </details>
-
 <details>
-<summary>Create an order</summary>
+<summary>Guide</summary>
 
-<img src="ui-previews/2026-10-07-studio/new-order-phone.png" width="390" alt="Create an order at a phone viewport width" />
-
-</details>
-
-<details>
-<summary>Inventory adjustment</summary>
-
-<img src="ui-previews/2026-10-07-studio/inventory-adjust-dialog-phone.png" width="390" alt="Inventory adjustment at a phone viewport width" />
+<img src="ui-previews/2026-12-19/business-home-phone.png" width="390" alt="Order workspace guide on a phone" />
 
 </details>
-
 <details>
 <summary>Operations overview</summary>
 
-<img src="ui-previews/2026-10-07-studio/admin-home-phone.png" width="390" alt="Operations overview at a phone viewport width" />
+<img src="ui-previews/2026-12-19/admin-home-phone.png" width="390" alt="Order and stream lookup in Admin" />
+
+</details>
+<details>
+<summary>Event inspector</summary>
+
+<img src="ui-previews/2026-12-19/admin-stream-events-phone.png" width="390" alt="Stream events and the selected cancellation" />
+
+</details>
+<details>
+<summary>Workflow trace</summary>
+
+<img src="ui-previews/2026-12-19/admin-correlation-trace-phone.png" width="390" alt="Cancellation milestones in order on a phone" />
 
 </details>
 

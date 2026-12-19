@@ -3,43 +3,68 @@
 @using EventSourcingCqrs.Hosts.AdminConsole.Components.Browser
 @page "/streams"
 @using EventSourcingCqrs.Hosts.AdminConsole.Browser
+@using EventSourcingCqrs.Domain.Abstractions
 @inject IStreamInspector Inspector
 
 <PageTitle>Event Store Browser</PageTitle>
 
-<h1 class="mb-3 break-words text-3xl font-bold tracking-tight text-slate-900">Event Store Browser</h1>
-
-<StreamCatalogPicker Selected="OnSelectedAsync" SelectedId="@(loadedId)" Disabled="@busy" />
-
-<div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-    <p class="mb-5 max-w-3xl text-sm leading-6 text-slate-600">
-        Or enter a known aggregate stream id. Inspect to see the stream's events,
-        each with its current interpreted payload and its metadata on demand. Use the audit trail for the original stored JSON.
-    </p>
-
-    <label class="block pb-4">
-        <span class="block pb-2 text-sm font-semibold text-slate-800">Stream id</span>
-        <input @bind="streamId" disabled="@busy"
-               class="block w-full max-w-2xl rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm text-slate-900 shadow-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-200"
-               placeholder="order:00000000000000000000000000000000" />
-    </label>
-
-    <button type="button" @onclick="OnInspectAsync" disabled="@busy"
-            class="rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-        Inspect stream
-    </button>
-</div>
+<header class="page-heading lookup-heading">
+    <div>
+        <h1>Event stream</h1>
+        @if (result?.OrderHistory is { } order)
+        {
+            var tenant = result.Events[0].Metadata.Tenant;
+            <p class="description">Order <span class="mono">@(order.OrderId.ToString("N")[..8])</span> ·
+                @(tenant == WellKnownTenants.Default ? "Default tenant" : $"Tenant {tenant.Value}")</p>
+        }
+        else
+        {
+            <p class="description finder-tip">Select a version to inspect its state, metadata or interpreted payload.</p>
+        }
+    </div>
+    <div class="actions">
+        <span class="store-hint description"><WorkspaceIcon Name="lock" /> Read only @if (Store is not null) { <span>@Store.Name</span> }</span>
+        @if (HasSelection)
+        {
+            <button type="button" class="button secondary" aria-controls="lookup" aria-expanded="@(showFinder ? "true" : "false")"
+                    @onclick="() => showFinder = !showFinder">
+                <WorkspaceIcon Name="search" /> @(showFinder ? "Hide search" : "Find a stream")
+            </button>
+        }
+    </div>
+</header>
+<form id="lookup" hidden="@(HasSelection && !showFinder)" class="panel finder" @onsubmit="OnInspectAsync" @onsubmit:preventDefault>
+    <div class="lookup">
+        <label>Stream ID
+            <input @bind="streamId" disabled="@busy" class="mono" placeholder="order:00000000000000000000000000000000" />
+        </label>
+        <button type="submit" class="button" disabled="@busy">Inspect stream</button>
+    </div>
+    <button type="button" class="catalog-toggle text-action" disabled="@busy" aria-expanded="@(catalogOpen ? "true" : "false")"
+            aria-controls="catalog" @onclick="() => catalogOpen = !catalogOpen">Browse aggregate streams</button>
+    <div id="catalog" hidden="@(!catalogOpen)">
+        <StreamCatalogPicker IsOpen="@catalogOpen" Selected="OnSelectedAsync" SelectedId="@(loadedId)" Disabled="@busy" />
+    </div>
+</form>
 
 @if (loadedId is not null)
 {
-    <div class="mt-5 flex flex-wrap gap-4 text-sm font-semibold text-teal-700">
-        <a href="@($"/audit?streamId={Uri.EscapeDataString(loadedId)}")" class="underline underline-offset-4">Open audit trail</a>
-        @if (loadedId.StartsWith("order:", StringComparison.Ordinal))
+    <div class="result-heading panel-heading">
+        <h2 @ref="detailHeading" data-detail-heading tabindex="-1"><span class="sr-only">Stream events </span><CopyValue Value="@loadedId" Label="stream ID" /></h2>
+        @if (result?.Outcome == StreamInspectionOutcome.Found)
         {
-            <a href="@($"/order-history?streamId={Uri.EscapeDataString(loadedId)}")" class="underline underline-offset-4">Compare order history</a>
+            <div class="actions">
+                @if (Store is not { CanAudit: false })
+                {
+                    <a href="@($"/audit?streamId={Uri.EscapeDataString(loadedId)}")">Open audit trail</a>
+                }
+                @if (Store is not { CanCompare: false } && loadedId.StartsWith("order:", StringComparison.Ordinal))
+                {
+                    <a href="@($"/order-history?streamId={Uri.EscapeDataString(loadedId)}")">Compare order history</a>
+                }
+            </div>
         }
     </div>
-    <h2 @ref="detailHeading" data-detail-heading tabindex="-1" class="mt-6 break-all text-lg font-semibold text-slate-900 focus:outline-none">Stream events: <span class="font-mono text-base">@loadedId</span></h2>
 }
 @if (busy)
 {
@@ -71,72 +96,46 @@ else if (result is not null)
     }
     else
     {
-        <div class="mt-6 min-w-0">
-            @for (var i = 0; i < result.Events.Count; i++)
-            {
-                var index = i;
-                var evt = result.Events[index];
-                <div class="mb-5 min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div class="flex flex-wrap gap-x-2 gap-y-1 break-all text-sm text-slate-600">
-                        <span class="font-medium">v@(evt.StreamVersion)</span>
-                        <span class="pl-2 font-medium">@evt.EventType</span>
-                        <span class="pl-2">schema @evt.EventVersion</span>
-                        <span class="pl-2">@evt.OccurredUtc.ToString("u")</span>
-                        <span class="pl-2">position @evt.GlobalPosition</span>
-                    </div>
-                    <pre class="mt-4 max-w-full overflow-x-auto rounded-lg bg-slate-950 p-4 font-mono text-xs leading-6 text-slate-100" tabindex="0" aria-label="Interpreted event payload">@evt.PayloadJson</pre>
-                    <button type="button" @onclick="() => ToggleMetadata(index)"
-                            aria-expanded="@(shownMetadata.Contains(index) ? "true" : "false")" aria-controls="event-metadata-@index" class="mt-4 rounded text-sm font-semibold text-teal-700 underline underline-offset-4 hover:text-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600">
-                        @(shownMetadata.Contains(index) ? "Hide metadata" : "Show metadata")
-                    </button>
-                    @if (shownMetadata.Contains(index))
-                    {
-                        <dl id="event-metadata-@index" class="mt-4 space-y-2 break-all rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-700">
-                            <div><dt class="inline font-medium">Event id:</dt> <dd class="inline">@evt.Metadata.EventId</dd></div>
-                            <div><dt class="inline font-medium">Correlation id:</dt> <dd class="inline">@evt.Metadata.CorrelationId</dd></div>
-                            <div><dt class="inline font-medium">Causation id:</dt> <dd class="inline">@evt.Metadata.CausationId</dd></div>
-                            <div><dt class="inline font-medium">Actor id:</dt> <dd class="inline">@evt.Metadata.ActorId</dd></div>
-                            <div><dt class="inline font-medium">Source:</dt> <dd class="inline">@evt.Metadata.Source</dd></div>
-                            <div><dt class="inline font-medium">Occurred:</dt> <dd class="inline">@evt.Metadata.OccurredUtc.ToString("u")</dd></div>
-                            <div><dt class="inline font-medium">Tenant:</dt> <dd class="inline">@evt.Metadata.Tenant.Value</dd></div>
-                        </dl>
-                    }
-                </div>
-            }
-        </div>
+        <StreamEvents @key="(result, requestedVersion)" Result="result" StreamId="@(loadedId!)" Version="@requestedVersion" />
     }
 }
 
 @code {
+    [CascadingParameter] private ConsoleStore? Store { get; set; }
     [SupplyParameterFromQuery(Name = "streamId")] public string? LinkedStreamId { get; set; }
-    private string? lastLinkedId;
-    private string? queuedLinkedId;
+    [SupplyParameterFromQuery(Name = "version")] public string? LinkedVersion { get; set; }
+    private (string Id, string? Version)? lastLink;
+    private (string Id, string? Version)? queuedLink;
+    private string? requestedVersion;
+
     protected override async Task OnParametersSetAsync()
     {
-        if (LinkedStreamId is null || LinkedStreamId == lastLinkedId || disposed) return;
-        lastLinkedId = LinkedStreamId;
-        if (busy) { queuedLinkedId = LinkedStreamId; return; }
+        if (disposed) return;
+        if (LinkedStreamId is null)
+        {
+            lastLink = queuedLink = null;
+            return;
+        }
+        var link = (LinkedStreamId, LinkedVersion);
+        if (link == lastLink) return;
+        lastLink = link;
+        if (busy) { queuedLink = link; return; }
         streamId = LinkedStreamId;
-        await OnInspectAsync();
+        await InspectAsync(LinkedVersion);
     }
 
-    // The Event Store Browser: an operator enters a stream id and inspects one aggregate stream for
-    // display. The page depends on the narrow IStreamInspector seam, which owns the parse guard, the
-    // pm-prefix pre-detection, and the read; the page renders the outcome the seam returns. The payload is
-    // shown by default and the metadata is revealed per event on demand. The page is interactive through
-    // the host's global <Routes @rendermode="InteractiveServer" /> (App.razor), so it declares no per-page
-    // render mode, which would conflict with the inherited one and throw at render. Authorization is the
-    // host fallback gate (ADR 0040), upstream of render, so the page has no denied branch.
     private string streamId = string.Empty;
     private StreamInspectionResult? result;
     private bool error;
     private bool busy;
+    private bool catalogOpen = true;
+    private bool showFinder;
+    private bool HasSelection => result?.Outcome == StreamInspectionOutcome.Found;
     private bool focusDetails;
     private ElementReference detailHeading;
     private bool disposed;
     private string? loadedId;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly HashSet<int> shownMetadata = [];
 
     private Task OnSelectedAsync(string id)
     {
@@ -145,15 +144,19 @@ else if (result is not null)
         return OnInspectAsync();
     }
 
-    private async Task OnInspectAsync()
+    private Task OnInspectAsync() => InspectAsync(null);
+
+    private async Task InspectAsync(string? version)
     {
         if (busy || disposed) return;
         busy = true;
+        catalogOpen = false;
+        showFinder = false;
         focusDetails = true;
         error = false;
         result = null;
-        loadedId = streamId;
-        shownMetadata.Clear();
+        loadedId = streamId.Trim();
+        requestedVersion = version;
         try
         {
             var response = await Inspector.InspectStreamAsync(loadedId, lifetime.Token);
@@ -169,11 +172,11 @@ else if (result is not null)
         {
             busy = false;
         }
-        if (!disposed && queuedLinkedId is { } nextId)
+        if (!disposed && queuedLink is { } next)
         {
-            queuedLinkedId = null;
-            streamId = nextId;
-            await OnInspectAsync();
+            queuedLink = null;
+            streamId = next.Id;
+            await InspectAsync(next.Version);
         }
     }
 
@@ -196,13 +199,5 @@ else if (result is not null)
         disposed = true;
         lifetime.Cancel();
         lifetime.Dispose();
-    }
-
-    private void ToggleMetadata(int index)
-    {
-        if (!shownMetadata.Remove(index))
-        {
-            shownMetadata.Add(index);
-        }
     }
 }

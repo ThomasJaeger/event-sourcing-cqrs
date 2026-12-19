@@ -153,7 +153,7 @@ public sealed class ThroughputDashboardTests : BunitContext
         var cut = RenderWith(Bucket(5, 5));
 
         cut.FindAll("#liveBadge").Should().ContainSingle();
-        cut.Markup.Should().NotContain("bg-yellow-100");
+        cut.Markup.Should().NotContain("data-state=\"Pending\"");
     }
 
     private IRenderedComponent<ThroughputDashboard> RenderWith(params OrderThroughputRow[] buckets)

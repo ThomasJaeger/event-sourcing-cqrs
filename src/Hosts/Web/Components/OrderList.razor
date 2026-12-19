@@ -1,0 +1,224 @@
+@using EventSourcingCqrs.Domain.Sales
+@using EventSourcingCqrs.Domain.Sales.ReadModels
+@using EventSourcingCqrs.Hosts.Web.Components.Pages
+
+@if (Rows.Count == 0)
+{
+    <div class="panel empty">
+        <h2>No orders yet.</h2>
+        <p>@(ShowCustomers ? "Create an order to get started." : "Orders available to your account will appear here.")</p>
+    </div>
+}
+else
+{
+    var visible = Rows.Where(Matches).ToList();
+    var selected = visible.FirstOrDefault(row => row.OrderId == selectedId);
+    <div class="order-layout @(selected is null ? null : "has-preview")">
+        <section class="panel order-list" aria-label="Orders on this page">
+            <div class="list-tools">
+                <div class="filters" role="group" aria-label="Filter this page">
+                    @foreach (var option in Filters)
+                    {
+                        <button type="button" aria-pressed="@(filter == option.Name ? "true" : "false")"
+                                @onclick="() => SetFilter(option.Name)">@option.Name <span>@option.Count</span></button>
+                    }
+                </div>
+                <select class="filter-picker" aria-label="Filter this page" @bind="filter" @bind:after="ClearHiddenSelection">
+                    @foreach (var option in Filters)
+                    {
+                        <option value="@option.Name">@option.Name (@option.Count)</option>
+                    }
+                </select>
+                <label class="order-search">
+                    <WorkspaceIcon Name="search" />
+                    <input type="search" aria-label="@SearchLabel" placeholder="Find by ID"
+                           @bind="search" @bind:event="oninput" @bind:after="ClearHiddenSelection" />
+                </label>
+            </div>
+            @if (visible.Count == 0)
+            {
+                <div class="empty" role="status">
+                    <h2>No matching orders on this page</h2>
+                    <button type="button" class="button secondary" @onclick="Reset">Clear filters</button>
+                </div>
+            }
+            else
+            {
+                <div class="table-region order-scroll" role="region" tabindex="0" aria-label="Recent orders">
+                    <table class="orders-table">
+                        <caption class="sr-only">Open an order by its ID, or select a row to preview its history. Times are in UTC.</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">@(ShowCustomers ? "Order ID" : "Order")</th>
+                                <th scope="col">Status</th>
+                                <th scope="col" class="numeric">Total</th>
+                                @if (ShowCustomers) { <th scope="col" class="customer-col">Customer ID</th> }
+                                <th scope="col" class="placed-col">Placed</th>
+                                <th scope="col" class="updated-col">Last Updated</th>
+                                <th scope="col" class="returned-col">Returned</th>
+                                <th scope="col" class="history-col">History</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in visible)
+                            {
+                                var active = row.OrderId == selectedId;
+                                <tr @key="row.OrderId" class="@(active ? "selected" : null)">
+                                    <td>
+                                        <a href="@($"/orders/{row.OrderId}")" aria-label="View order @row.OrderId" title="@row.OrderId" class="order-id">@row.OrderId</a>
+                                    </td>
+                                    <td>
+                                        <span class="status" data-status="@row.Status">@row.Status</span>
+                                        @if (row.IsReturned) { <span class="returned-label">Returned</span> }
+                                    </td>
+                                    <td class="numeric order-total">@row.Total</td>
+                                    @if (ShowCustomers)
+                                    {
+                                        <td class="customer-col"><a href="@($"/customers/{row.CustomerId}")" aria-label="View customer @row.CustomerId" title="@row.CustomerId" class="order-id">@row.CustomerId</a></td>
+                                    }
+                                    <td class="placed-col order-date">@row.PlacedUtc.ToString("u")</td>
+                                    <td class="updated-col order-date">@row.LastUpdatedUtc.ToString("u")</td>
+                                    <td class="returned-col">@(row.IsReturned ? "Yes" : "No")</td>
+                                    <td class="history-col">
+                                        <button type="button" class="icon-button preview-order" @ref="historyButtons[row.OrderId]"
+                                                aria-expanded="@(active ? "true" : "false")"
+                                                aria-controls="@(active ? "order-preview" : null)" aria-label="@(active ? "Close" : "View") history for order @row.OrderId"
+                                                title="@(active ? "Close history" : "View history")"
+                                                @onclick="() => Select(row.OrderId)">
+                                            <WorkspaceIcon Name="clock" />
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            <p class="list-scope" role="status">@visible.Count of @Rows.Count on this page · Times in UTC</p>
+        </section>
+        @if (selected is not null)
+        {
+            <aside id="order-preview" @key="selected.OrderId" @ref="preview" @onkeydown="HandlePreviewKey" tabindex="-1" class="panel history-preview" aria-labelledby="history-heading">
+                <div class="panel-heading">
+                    <h2 id="history-heading"><WorkspaceIcon Name="clock" /> Order history</h2>
+                    <button type="button" class="icon-button" aria-label="Close history" @onclick="ClosePanel"><WorkspaceIcon Name="close" /></button>
+                </div>
+                <a class="preview-id mono" href="@($"/orders/{selected.OrderId}")">@selected.OrderId</a>
+                <OrderHistory @key="selected" OrderId="selected.OrderId" Compact="true" />
+                <details class="preview-details">
+                    <summary>Order details</summary>
+                    <dl>
+                        @if (ShowCustomers)
+                        {
+                            <dt>Customer</dt><dd><a class="mono" href="@($"/customers/{selected.CustomerId}")">@selected.CustomerId</a></dd>
+                        }
+                        <dt>Placed</dt><dd>@selected.PlacedUtc.ToString("u")</dd>
+                        <dt>Last updated</dt><dd>@selected.LastUpdatedUtc.ToString("u")</dd>
+                        <dt>Returned</dt><dd>@(selected.IsReturned ? "Yes" : "No")</dd>
+                    </dl>
+                </details>
+            </aside>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<OrderListRow> Rows { get; set; } = [];
+    [Parameter] public bool ShowCustomers { get; set; }
+
+    private string filter = "All";
+    private string search = "";
+    private Guid? selectedId;
+    private readonly Dictionary<Guid, ElementReference> historyButtons = [];
+    private Guid? returnFocusId;
+    private ElementReference preview;
+    private bool focusPreview;
+    private string SearchLabel => ShowCustomers ? "Find an order or customer ID on this page" : "Find an order ID on this page";
+
+    private IEnumerable<(string Name, int Count)> Filters
+    {
+        get
+        {
+            yield return ("All", Rows.Count);
+            foreach (var status in Enum.GetValues<OrderStatus>())
+            {
+                var count = Rows.Count(row => row.Status == status);
+                if (count > 0 || filter == status.ToString()) yield return (status.ToString(), count);
+            }
+            // Returns are a fulfillment flag and can overlap a sales status.
+            var returned = Rows.Count(row => row.IsReturned);
+            if (returned > 0 || filter == "Returned") yield return ("Returned", returned);
+        }
+    }
+
+    private bool Matches(OrderListRow row)
+    {
+        if (filter != "All" && (filter == "Returned" ? !row.IsReturned : filter != row.Status.ToString())) return false;
+        var query = search.Trim().Replace("-", "", StringComparison.Ordinal);
+        return query.Length == 0 || row.OrderId.ToString("N").Contains(query, StringComparison.OrdinalIgnoreCase)
+            || (ShowCustomers && row.CustomerId.ToString("N").Contains(query, StringComparison.OrdinalIgnoreCase));
+    }
+
+    protected override void OnParametersSet()
+    {
+        foreach (var id in historyButtons.Keys.Where(id => !Rows.Any(row => row.OrderId == id)).ToArray())
+            historyButtons.Remove(id);
+        ClearHiddenSelection();
+    }
+
+    private void ClearHiddenSelection()
+    {
+        if (selectedId is not null && !Rows.Any(row => row.OrderId == selectedId && Matches(row)))
+            Close();
+    }
+
+    private void Reset()
+    {
+        search = "";
+        SetFilter("All");
+    }
+
+    private void SetFilter(string value)
+    {
+        filter = value;
+        ClearHiddenSelection();
+    }
+
+    private void Select(Guid id)
+    {
+        if (selectedId == id) { Close(); return; }
+        selectedId = id;
+        focusPreview = true;
+    }
+
+    private void HandlePreviewKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") ClosePanel();
+    }
+
+    private void ClosePanel()
+    {
+        returnFocusId = selectedId;
+        Close();
+    }
+
+    private void Close()
+    {
+        selectedId = null;
+        focusPreview = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusPreview)
+        {
+            focusPreview = false;
+            await preview.FocusAsync();
+        }
+        else if (returnFocusId is { } id)
+        {
+            returnFocusId = null;
+            if (historyButtons.TryGetValue(id, out var button)) await button.FocusAsync();
+        }
+    }
+}

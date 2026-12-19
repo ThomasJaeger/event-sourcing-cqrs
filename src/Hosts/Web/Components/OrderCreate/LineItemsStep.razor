@@ -1,15 +1,14 @@
 @using EventSourcingCqrs.Domain.SharedKernel
 
-<div>
+<form @onsubmit="HandleAdd" @onsubmit:preventDefault>
     <h2 class="text-lg font-semibold mb-4">Line items</h2>
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
         <div>
             <label for="skuInput" class="block text-sm font-medium mb-1">SKU</label>
             <input id="skuInput"
                    type="text"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                   @bind="skuInput"
+                   @bind="skuInput" @bind:event="oninput"
                    disabled="@IsDispatching" />
         </div>
         <div>
@@ -17,46 +16,32 @@
             <input id="quantityInput"
                    type="number"
                    min="1"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                    @bind="quantityInput"
                    disabled="@IsDispatching" />
         </div>
         <div>
-            <label for="unitPriceInput" class="block text-sm font-medium mb-1">Unit price</label>
+            <label for="unitPriceInput" class="block text-sm font-medium mb-1">Unit price (USD)</label>
             <input id="unitPriceInput"
                    type="number"
-                   step="0.01"
+                   step="0.0001"
                    min="0"
-                   class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                    @bind="unitPriceInput"
                    disabled="@IsDispatching" />
-        </div>
-        <div>
-            <label for="currencyInput" class="block text-sm font-medium mb-1">Currency</label>
-            <select id="currencyInput"
-                    class="border border-slate-300 rounded px-3 py-2 w-full min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-                    @bind="currencyInput"
-                    disabled="@IsDispatching">
-                <option value="USD">USD</option>
-                <option value="EUR">EUR</option>
-                <option value="GBP">GBP</option>
-                <option value="JPY">JPY</option>
-            </select>
         </div>
     </div>
 
     @if (!string.IsNullOrEmpty(FailureMessage))
     {
-        <p class="text-sm text-red-600 mb-3">@FailureMessage</p>
+        <p role="alert" class="text-sm text-red-700 mb-3">@FailureMessage</p>
     }
 
-    <button type="button"
-            class="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed mb-4 min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
-            @onclick="HandleAdd"
+    <button type="submit"
+            class="button mb-4"
             disabled="@(!CanAdd)">
         @(IsDispatching ? "Adding..." : "Add to order")
     </button>
-
+</form>
+<div>
     <div class="border rounded p-4 bg-slate-50 mb-4">
         @if (LineItems.Count == 0)
         {
@@ -70,7 +55,7 @@
                     <li class="flex flex-wrap justify-between items-center gap-3 py-2">
                         <span>@line.Sku × @line.Quantity @@ @line.UnitPrice</span>
                         <button type="button"
-                                class="text-sm text-red-600 hover:text-red-800 disabled:opacity-50 disabled:cursor-not-allowed min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                                class="text-sm text-red-800 underline min-h-11"
                                 @onclick="() => OnRemoveLine.InvokeAsync(line.LineId)"
                                 disabled="@IsDispatching">
                             Remove
@@ -82,7 +67,7 @@
     </div>
 
     <button type="button"
-            class="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+            class="button"
             @onclick="HandleContinue"
             disabled="@(!CanContinue || IsDispatching)">
         Continue to shipping
@@ -102,7 +87,6 @@
     private string skuInput = string.Empty;
     private int quantityInput = 1;
     private decimal unitPriceInput;
-    private string currencyInput = "USD";
 
     private bool CanAdd =>
         !IsDispatching
@@ -112,15 +96,16 @@
 
     private async Task HandleAdd()
     {
-        var unitPrice = new Money(unitPriceInput, new Currency(currencyInput));
+        if (!CanAdd) return;
+        var previousCount = LineItems.Count;
+        var unitPrice = new Money(unitPriceInput, Currency.USD);
         await OnAddLine.InvokeAsync((skuInput, quantityInput, unitPrice));
 
-        // Clear the form for the next line; the operator's flow is add-one,
-        // add-another.
+        // A new FailureMessage may not be rendered yet when the callback returns.
+        if (LineItems.Count <= previousCount) return;
         skuInput = string.Empty;
         quantityInput = 1;
         unitPriceInput = 0;
-        currencyInput = "USD";
     }
 
     private Task HandleContinue() => OnContinue.InvokeAsync();

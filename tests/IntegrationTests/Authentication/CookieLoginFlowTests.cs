@@ -50,6 +50,26 @@ public class CookieLoginFlowTests : IClassFixture<CookieLoginFlowTests.WebHostFa
     }
 
     [Fact]
+    public async Task The_guide_is_public_but_opening_a_data_page_requires_a_login_and_preserves_the_destination()
+    {
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            AllowAutoRedirect = false,
+        });
+        using var guide = await client.GetAsync("/");
+        guide.StatusCode.Should().Be(HttpStatusCode.OK);
+        foreach (var path in new[] { "/orders", "/orders/new", "/my-orders", "/inventory", "/admin/throughput",
+            "/orders/11111111-1111-1111-1111-111111111111/history" })
+        {
+            using var response = await client.GetAsync(path);
+            response.StatusCode.Should().Be(HttpStatusCode.Redirect);
+            response.Headers.Location!.AbsolutePath.Should().Be("/login");
+            Uri.UnescapeDataString(response.Headers.Location.Query).Should().Be("?ReturnUrl=" + path);
+        }
+    }
+
+    [Fact]
     public async Task A_valid_login_post_issues_the_auth_cookie()
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
@@ -115,6 +135,7 @@ public class CookieLoginFlowTests : IClassFixture<CookieLoginFlowTests.WebHostFa
         using var response = await client.PostAsync("/account/login", new FormUrlEncodedContent(fields));
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("The password was not accepted.").And.Contain("operator-password");
         if (response.Headers.TryGetValues("Set-Cookie", out var cookies))
             cookies.Should().NotContain(value => value.StartsWith(".EventSourcingCqrs.Web.Auth"));
     }

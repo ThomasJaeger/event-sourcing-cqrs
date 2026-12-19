@@ -240,6 +240,18 @@ builder.Services.AddSingleton<IAuthorizationHandler, AdminConsoleAccessHandler>(
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddAntiforgery(options => options.Cookie.SecurePolicy = CookieSecurePolicy.Always);
 
+builder.Services.AddCascadingValue(sp => new ConsoleStore(
+    eventStoreProvider switch
+    {
+        EventStoreProvider.Postgres => "PostgreSQL",
+        EventStoreProvider.DynamoDb => "DynamoDB",
+        EventStoreProvider.Kurrent => "KurrentDB",
+        _ => eventStoreProvider.ToString(),
+    },
+    sp.GetRequiredService<CorrelationTracerAvailability>().IsAvailable,
+    sp.GetRequiredService<AuditExplorerAvailability>().IsAvailable,
+    sp.GetRequiredService<IBoundedEventStreamReader>() is not UnavailableEventStreamReader));
+
 var app = builder.Build();
 
 // Authentication and authorization run before the component endpoints, so the fallback policy
@@ -253,12 +265,13 @@ app.UseAntiforgery();
 
 operatorAccount.MapEndpoints(app);
 
-// The static account document uses this public stylesheet before an operator signs in.
+// The static account document uses these public stylesheets and icon before sign-in.
 // Tool routes, interactive endpoints, and every other static asset keep their existing policies.
 app.MapStaticAssets().Add(endpoint =>
 {
     if (endpoint is Microsoft.AspNetCore.Routing.RouteEndpointBuilder route
-        && route.RoutePattern.RawText?.TrimStart('/') == "console.css")
+        && route.RoutePattern.RawText?.TrimStart('/') is "console.css" or "favicon.svg"
+            or "_content/Hosts.Ui/ui.css" or "_content/Hosts.Ui/tailwind.css")
     {
         endpoint.Metadata.Add(new AllowAnonymousAttribute());
     }

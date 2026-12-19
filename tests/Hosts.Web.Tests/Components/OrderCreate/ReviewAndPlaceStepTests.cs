@@ -62,7 +62,7 @@ public sealed class ReviewAndPlaceStepTests : BunitContext
             .Add(x => x.CustomerId, Guid.NewGuid())
             .Add(x => x.LineItems, lineItems));
 
-        cut.Markup.Should().Contain("SKU-7");
+        cut.Markup.Should().Contain("SKU-7").And.Contain("Order total").And.Contain("$60.00");
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class ReviewAndPlaceStepTests : BunitContext
             .Add(x => x.BadgeMessage, "Placing order..."));
 
         cut.Markup.Should().Contain("Placing order...");
-        cut.Markup.Should().Contain("bg-yellow-100");
+        cut.Markup.Should().Contain("data-state=\"Pending\"");
     }
 
     [Fact]
@@ -158,7 +158,7 @@ public sealed class ReviewAndPlaceStepTests : BunitContext
             .Add(x => x.BadgeMessage, "Order placed."));
 
         cut.Markup.Should().Contain("Order placed.");
-        cut.Markup.Should().Contain("bg-green-100");
+        cut.Markup.Should().Contain("data-state=\"Settled\"");
     }
 
     [Fact]
@@ -168,7 +168,7 @@ public sealed class ReviewAndPlaceStepTests : BunitContext
             .Add(x => x.BadgeState, BadgeState.Failed)
             .Add(x => x.BadgeMessage, "Place failed"));
 
-        cut.Markup.Should().Contain("bg-red-100");
+        cut.Markup.Should().Contain("data-state=\"Failed\"");
     }
 
     [Fact]
