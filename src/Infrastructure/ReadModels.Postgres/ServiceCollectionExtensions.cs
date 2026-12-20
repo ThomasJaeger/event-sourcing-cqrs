@@ -116,7 +116,9 @@ public static class ServiceCollectionExtensions
                 NpgsqlDataSource.Create(opts.ConnectionString));
         });
 
-        services.AddSingleton<ICheckpointStore, PostgresCheckpointStore>();
+        services.AddSingleton<PostgresCheckpointStore>();
+        services.AddSingleton<ICheckpointStore>(sp => sp.GetRequiredService<PostgresCheckpointStore>());
+        services.AddSingleton<IConsumerProgressReader>(sp => sp.GetRequiredService<PostgresCheckpointStore>());
         services.AddSingleton<ICurrentUserRolesStore, PostgresCurrentUserRolesStore>();
 
         return services;

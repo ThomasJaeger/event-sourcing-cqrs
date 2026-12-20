@@ -122,6 +122,9 @@ public static class ServiceCollectionExtensions
 
         services.TryAddSingleton<DynamoDbTableProvisioner>();
         services.TryAddSingleton<IEventStore, DynamoDbEventStore>();
+        services.TryAddSingleton<IEventStreamPageReader>(sp => (IEventStreamPageReader)sp.GetRequiredService<IEventStore>());
+        services.TryAddSingleton<IBoundedEventStreamReader, BoundedHistoryReader>();
+        services.TryAddSingleton<IDispatchHealthReader, DynamoDbDispatchHealthReader>();
 
         return services;
     }

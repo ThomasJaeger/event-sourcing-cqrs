@@ -201,6 +201,10 @@ public sealed class CommandBusContextTests
     {
         public List<string> Recorded { get; } = new();
 
+        public async Task<CommandClaim> ClaimAsync(
+            TenantId tenant, string key, string fingerprint, CancellationToken ct)
+            => new(fingerprint, await ExistsAsync(tenant, key, ct));
+
         public Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)
             => Task.FromResult(Recorded.Contains(idempotencyKey));
 

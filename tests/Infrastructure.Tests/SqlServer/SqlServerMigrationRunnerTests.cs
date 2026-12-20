@@ -50,6 +50,8 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
 
         await NewRunner().RunPendingAsync(options, default);
         var store = new SqlServerIdempotencyStore(new SqlServerConnectionFactory(connectionString));
+        (await store.ClaimAsync(tenant, "Order-123", "new", default)).Should().Be(new CommandClaim(null, true));
+        (await store.ClaimAsync(tenant, "支払い-🚀", "new", default)).Should().Be(new CommandClaim(null, true));
         (await store.ExistsAsync(tenant, "Order-123", default)).Should().BeTrue();
         (await store.ExistsAsync(tenant, "支払い-🚀", default)).Should().BeTrue();
         (await store.TryRecordAsync(tenant, "Order-123", "PlaceOrder", default)).Should().BeFalse();
@@ -80,14 +82,16 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
         log.Should().Contain("Applying 0005 add_outbox_event_version.");
         log.Should().Contain("Applying 0006 add_snapshots.");
         log.Should().Contain("Applying 0007 exact_idempotency_keys.");
-        log.Should().Contain("Applied 7 migration(s).");
+        log.Should().Contain("Applying 0008 bind_command_intents.");
+        log.Should().Contain("Applying 0009 worker_health.");
+        log.Should().Contain("Applied 9 migration(s).");
 
         var rows = await ReadTrackingTableAsync(connStr);
-        rows.Should().HaveCount(7);
-        rows.Select(r => r.Version).Should().Equal(1, 2, 3, 4, 5, 6, 7);
+        rows.Should().HaveCount(9);
+        rows.Select(r => r.Version).Should().Equal(1, 2, 3, 4, 5, 6, 7, 8, 9);
         rows.Select(r => r.Name).Should().Equal(
             "initial_event_store", "add_outbox", "add_command_idempotency", "add_delayed_commands",
-            "add_outbox_event_version", "add_snapshots", "exact_idempotency_keys");
+            "add_outbox_event_version", "add_snapshots", "exact_idempotency_keys", "bind_command_intents", "worker_health");
         rows.Should().OnlyContain(r => System.Text.RegularExpressions.Regex.IsMatch(
             r.Checksum, "^[0-9a-f]{64}$"));
     }
@@ -103,7 +107,7 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
             CancellationToken.None);
 
         log.Should().Contain("No pending migrations.");
-        (await ReadTrackingTableAsync(connStr)).Should().HaveCount(7);
+        (await ReadTrackingTableAsync(connStr)).Should().HaveCount(9);
     }
 
     [Fact]
@@ -129,7 +133,7 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
             },
             CancellationToken.None);
 
-        log.Should().Contain("Dry run: 7 migration(s) pending.");
+        log.Should().Contain("Dry run: 9 migration(s) pending.");
         log.Should().Contain(m => m.EndsWith("0001 initial_event_store"));
         log.Should().Contain(m => m.EndsWith("0002 add_outbox"));
         log.Should().Contain(m => m.EndsWith("0003 add_command_idempotency"));
@@ -137,6 +141,8 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
         log.Should().Contain(m => m.EndsWith("0005 add_outbox_event_version"));
         log.Should().Contain(m => m.EndsWith("0006 add_snapshots"));
         log.Should().Contain(m => m.EndsWith("0007 exact_idempotency_keys"));
+        log.Should().Contain(m => m.EndsWith("0008 bind_command_intents"));
+        log.Should().Contain(m => m.EndsWith("0009 worker_health"));
 
         // Nothing was written. The PostgreSQL twin probes for the first migration's events
         // table and for the tracking table with to_regclass; sys.tables covers both of those
@@ -190,7 +196,7 @@ public class SqlServerMigrationRunnerTests : IClassFixture<SqlServerFixture>
         var filtered = await QueryNamesAsync(connStr,
             "SELECT name FROM sys.indexes " +
             "WHERE object_id = OBJECT_ID('event_store.outbox') AND has_filter = 1");
-        filtered.Should().BeEquivalentTo("ix_outbox_pending");
+        filtered.Should().BeEquivalentTo("ix_outbox_pending", "ix_outbox_last_sent");
 
         var quarantineConstraints = await QueryNamesAsync(connStr,
             "SELECT name FROM sys.key_constraints " +

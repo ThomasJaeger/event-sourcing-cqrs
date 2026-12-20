@@ -1,11 +1,6 @@
 using System.Text.Json;
 using EventSourcingCqrs.Application;
 using EventSourcingCqrs.Domain.Abstractions;
-using EventSourcingCqrs.Domain.Access;
-using EventSourcingCqrs.Domain.Billing;
-using EventSourcingCqrs.Domain.Fulfillment;
-using EventSourcingCqrs.Domain.Sales;
-using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 using EventSourcingCqrs.Infrastructure.ReadModels.Postgres;
 using EventSourcingCqrs.Projections.Infrastructure;
@@ -60,11 +55,7 @@ public static class SeederStartup
 
         var services = new ServiceCollection();
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-        services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
-        services.AddSingleton<IEventTypeProvider, FulfillmentEventTypeProvider>();
-        services.AddSingleton<IEventTypeProvider, BillingEventTypeProvider>();
-        services.AddSingleton<IEventTypeProvider, AccessEventTypeProvider>();
-        services.AddSingleton<IEventUpcaster, OrderDraftedV1ToV2>();
+        services.AddAggregateEventSchema();
         services.AddPostgresEventStore(options => options.ConnectionString = eventStoreConnectionString);
         services.AddApplication();
         services.AddReadModels(options => options.ConnectionString = readModelConnectionString);

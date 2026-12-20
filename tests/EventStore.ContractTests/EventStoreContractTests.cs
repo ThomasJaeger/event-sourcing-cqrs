@@ -1,4 +1,5 @@
 using EventSourcingCqrs.Domain.Abstractions;
+using EventSourcingCqrs.Infrastructure.Versioning;
 using FluentAssertions;
 using Xunit;
 
@@ -24,7 +25,7 @@ namespace EventSourcingCqrs.EventStore.ContractTests;
 // window is permanent and a high-water mark over its committed reads is safe. The pre-flight
 // left that reader's safety classification split; the ADR settles it, and the facts below pin
 // its bounds and its filter rather than leaving them to be inferred from the Postgres adapter.
-public abstract class EventStoreContractTests
+public abstract class EventStoreContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     // One backend per fact, isolated from every other. The adapter's test project supplies it.
     protected abstract Task<IEventStoreContractBackend> CreateBackendAsync();
@@ -48,15 +49,83 @@ public abstract class EventStoreContractTests
     }
 
     [Fact]
+    public async Task Stream_pages_bound_inspection_and_keep_the_captured_head_while_appending()
+    {
+        await using var backend = await CreateBackendAsync();
+        var reader = backend.Store.Should().BeAssignableTo<IEventStreamPageReader>().Which;
+        var tenant = TenantId.From(Guid.NewGuid());
+        var stream = ContractEnvelopes.NewStreamId(tenant);
+        var history = new BoundedHistoryReader(reader);
+        (await history.ReadAsync(stream, 1, default)).Events.Should().BeEmpty();
+        (await reader.ReadHeadVersionAsync(stream, default)).Should().Be(0);
+        (await reader.ReadHeadersAsync(stream, new(1, 8), default)).Should().BeEmpty();
+
+        int written = 0;
+        async Task AppendThrough(int last)
+        {
+            while (written < last)
+            {
+                // Each DynamoDB append transaction uses three items per event.
+                var batch = Enumerable.Range(written + 1, Math.Min(32, last - written))
+                    .Select(i => ContractEnvelopes.Build(stream, i, new ContractOrderNoted($"Item {i}"),
+                        tenant: tenant)).ToArray();
+                await backend.Store.AppendAsync(stream, written, batch, default);
+                written += batch.Length;
+            }
+        }
+
+        foreach (var size in new[] { 32, 2048 })
+        {
+            await AppendThrough(size);
+            var head = await reader.ReadHeadVersionAsync(stream, default);
+            head.Should().Be(size);
+            var last = new StreamVersionRange(head - 7, head);
+            await reader.ReadHeadersAsync(stream, last, default); // warm the provider and serializer
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            var headers = await reader.ReadHeadersAsync(stream, last, default);
+            // Process-wide allocations are an upper bound on incremental managed memory
+            // for this call. Record them for comparison, never as a timing-dependent gate.
+            var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(headers).Length;
+            output.WriteLine($"Inspection {backend.Store.GetType().Name} length={size} headers={headers.Count} " +
+                $"json_bytes={bytes} managed_allocated_bytes={allocated}");
+            headers.Select(h => h.StreamVersion).Should().Equal(Enumerable.Range(head - 7, 8));
+            headers.Should().OnlyContain(h => h.Metadata.Tenant == tenant);
+            bytes.Should().BeLessThan(8192);
+
+            var prefix = await history.ReadAsync(stream, 32, default);
+            prefix.HasMore.Should().Be(head > 32);
+            prefix.Events.Select(e => e.StreamVersion).Should().Equal(Enumerable.Range(1, 32));
+            var first = await history.ReadAsync(stream, 1, default);
+            first.Events.Should().ContainSingle().Which.StreamVersion.Should().Be(1);
+            first.HasMore.Should().BeTrue();
+
+            await AppendThrough(head + 1);
+            var earlier = await reader.ReadHeadersAsync(stream, new(head - 15, head - 8), default);
+            earlier.Concat(headers).Select(h => h.StreamVersion).Should().Equal(Enumerable.Range(head - 15, 16));
+            (await reader.ReadHeadersAsync(stream, last, default)).Should().Equal(headers);
+            (await reader.ReadHeadVersionAsync(stream, default)).Should().Be(head + 1);
+            var selected = (await reader.ReadRangeAsync(stream, new(head, head), default)).Should().ContainSingle().Which;
+            selected.Payload.Should().Be(new ContractOrderNoted($"Item {head}"));
+            selected.EventId.Should().Be(headers[^1].Metadata.EventId);
+            selected.GlobalPosition.Should().Be(headers[^1].GlobalPosition);
+            (await reader.ReadRangeAsync(stream, new(head + 2, head + 3), default)).Should().BeEmpty();
+        }
+        (await backend.Store.ReadStreamAsync(stream)).Should().HaveCount(written);
+    }
+
+    [Fact]
     public async Task Command_receipt_is_committed_with_event_and_is_exact_and_stream_scoped()
     {
         await using var backend = await CreateBackendAsync();
         var stream = ContractEnvelopes.NewStreamId();
         var envelope = ContractEnvelopes.Build(stream, 1, new ContractOrderPlaced(Guid.NewGuid(), 10m));
-        envelope = envelope with { Metadata = envelope.Metadata with { IdempotencyKey = "Retry-Key" } };
+        envelope = envelope with { Metadata = envelope.Metadata with { IdempotencyKey = "Retry-Key", CommandFingerprint = "v1:original" } };
         (await backend.Store.HasCommittedCommandAsync(stream, "Retry-Key", default)).Should().BeFalse();
         await backend.Store.AppendAsync(stream, 0, [envelope], default);
         (await backend.Store.HasCommittedCommandAsync(stream, "Retry-Key", default)).Should().BeTrue();
+        (await backend.Store.ReadCommandReceiptAsync(stream, "Retry-Key", default))!
+            .CommandFingerprint.Should().Be("v1:original");
         (await backend.Store.HasCommittedCommandAsync(stream, "retry-key", default)).Should().BeFalse();
         (await backend.Store.HasCommittedCommandAsync(stream, "Retry-Key ", default)).Should().BeFalse();
         (await backend.Store.HasCommittedCommandAsync(ContractEnvelopes.NewStreamId(), "Retry-Key", default)).Should().BeFalse();

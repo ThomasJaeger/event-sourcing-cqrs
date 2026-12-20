@@ -23,7 +23,7 @@ namespace EventSourcingCqrs.Hosts.Web;
 //
 // Non-2xx responses map to the ApiClientException hierarchy by status code: 400 to
 // ApiValidationException, 403 to ApiAuthorizationException, 422 to ApiBusinessRuleException,
-// 409 to ApiConcurrencyException, everything else (500, the rare command-path 404, and any
+// 409 to an idempotency or concurrency error, everything else (500, the rare command-path 404, and any
 // unrecognized status) to ApiInfrastructureException. The structured error body the
 // Api host's ExceptionMappingMiddleware emits is read into ApiErrorBody and carried
 // onto the thrown exception so the Web UI can render a category-specific message.
@@ -147,6 +147,8 @@ internal sealed class ApiClient : IApiClient
                 throw new ApiBusinessRuleException(
                     body?.Code ?? "BUSINESS_RULE_VIOLATION",
                     body?.Message ?? "The command violated a business rule.");
+            case 409 when body?.Code is "IDEMPOTENCY_CONFLICT" or "IDEMPOTENCY_UNVERIFIED":
+                throw new ApiIdempotencyException(body.Code, body.Message ?? "Check the original request before retrying.");
             case 409:
                 throw new ApiConcurrencyException(body?.ExpectedVersion ?? -1);
             case 403:

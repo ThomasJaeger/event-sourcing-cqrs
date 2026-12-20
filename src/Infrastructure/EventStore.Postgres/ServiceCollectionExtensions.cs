@@ -12,6 +12,18 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 
 public static class ServiceCollectionExtensions
 {
+    // A native subscription still uses a PostgreSQL companion delay queue.
+    // The operator host only needs to read it, without a command registry or worker.
+    public static IServiceCollection AddPostgresScheduleHealth(
+        this IServiceCollection services, string connectionString)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionString);
+        services.TryAddSingleton<NpgsqlDataSource>(_ => NpgsqlDataSource.Create(connectionString));
+        services.TryAddSingleton<INpgsqlConnectionFactory, NpgsqlConnectionFactory>();
+        services.TryAddSingleton<IScheduleHealthReader, PostgresScheduleHealthReader>();
+        return services;
+    }
+
     public static IServiceCollection AddPostgresEventStore(
         this IServiceCollection services,
         Action<PostgresEventStoreOptions> configure)
@@ -107,6 +119,9 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddSingleton<IEventStore, PostgresEventStore>();
+        services.TryAddSingleton<IEventStreamPageReader>(sp => (IEventStreamPageReader)sp.GetRequiredService<IEventStore>());
+        services.TryAddSingleton<IDispatchHealthReader, PostgresDispatchHealthReader>();
+        services.TryAddSingleton<IScheduleHealthReader, PostgresScheduleHealthReader>();
         services.TryAddSingleton<IBoundedEventStreamReader, PostgresBoundedEventStreamReader>();
 
         // Command deduplication store (ADR 0016). Lives with the other Postgres
@@ -221,6 +236,9 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddSingleton<IEventStore, PostgresEventStore>();
+        services.TryAddSingleton<IEventStreamPageReader>(sp => (IEventStreamPageReader)sp.GetRequiredService<IEventStore>());
+        services.TryAddSingleton<IDispatchHealthReader, PostgresDispatchHealthReader>();
+        services.TryAddSingleton<IScheduleHealthReader, PostgresScheduleHealthReader>();
         services.TryAddSingleton<IBoundedEventStreamReader, PostgresBoundedEventStreamReader>();
 
         return services;
@@ -372,9 +390,7 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
 
-        // Same container-owned connection seam as AddPostgresIdempotencyStore, all-TryAdd.
-        services.TryAddSingleton<NpgsqlDataSource>(_ => NpgsqlDataSource.Create(connectionString));
-        services.TryAddSingleton<INpgsqlConnectionFactory, NpgsqlConnectionFactory>();
+        services.AddPostgresScheduleHealth(connectionString);
 
         // CommandTypeRegistry stays a shared container type (ADR 0026), populated by the same
         // provider walk the event-store registration uses.

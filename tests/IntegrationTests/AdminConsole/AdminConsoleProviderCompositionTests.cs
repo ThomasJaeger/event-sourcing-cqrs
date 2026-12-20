@@ -3,6 +3,7 @@ using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 using EventSourcingCqrs.Infrastructure.EventStore.Kurrent;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
+using EventSourcingCqrs.Infrastructure.Versioning;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,18 +11,9 @@ using Xunit;
 
 namespace EventSourcingCqrs.IntegrationTests.AdminConsole;
 
-// RED for slice 5's AdminConsole Kurrent arm. The console composes three read-side event-store ports
-// (head position, replay/browse IEventStore, correlation trace) plus the correlation-tracer capability
-// that gates the /correlations page. On PostgreSQL the ports are the relational readers and the tracer
-// is available; on KurrentDB the ports are the engine's readers, the tracer is unavailable-with-reason,
-// and its reader is the defense-in-depth throwing one; on SQL Server the console still refuses to
-// compose, because it has no SQL Server read side.
-//
-// These boot the host through DI only, so placeholder connection strings suffice: no reader opens a
-// connection at build time. The Kurrent case runs RED today because the inline guard in Program.cs
-// rejects any non-Postgres provider before the arm would compose; the Postgres case runs RED because
-// the capability is not registered yet. The GREEN slice adopts the parser twin, composes the arm, and
-// registers the capability.
+// Exercise provider registrations without opening connections. Each configured
+// event store supplies bounded order history. Audit, correlation tracing and
+// catalog discovery also need PostgreSQL-specific queries.
 public class AdminConsoleProviderCompositionTests
 {
     private const string ReadModelConnectionString =
@@ -114,7 +106,7 @@ public class AdminConsoleProviderCompositionTests
     [InlineData("Postgres")]
     [InlineData("Kurrent")]
     [InlineData("DynamoDb")]
-    public async Task Audit_and_history_capabilities_match_the_configured_provider(string provider)
+    public void Audit_and_history_capabilities_match_the_configured_provider(string provider)
     {
         using var factory = provider == "DynamoDb" ? DynamoDbFactory()
             : Factory(provider, provider == "Kurrent" ? "esdb://localhost:2113?tls=false" : PostgresEventStoreConnectionString);
@@ -130,8 +122,7 @@ public class AdminConsoleProviderCompositionTests
         }
         else
         {
-            var read = () => history.ReadAsync(StreamId.Parse("order:11111111111111111111111111111111"), 1, CancellationToken.None);
-            await read.Should().ThrowAsync<EventSourcingCqrs.Application.Queries.Sales.OrderHistoryUnavailableException>();
+            history.Should().BeOfType<BoundedHistoryReader>();
         }
     }
 

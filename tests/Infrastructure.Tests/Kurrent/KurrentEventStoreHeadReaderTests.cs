@@ -22,6 +22,13 @@ public class KurrentEventStoreHeadReaderTests : IClassFixture<KurrentFixture>
     }
 
     [Fact]
+    public async Task Subscription_health_finds_the_first_eligible_record_and_ignores_process_manager_tails()
+    {
+        await using var backend = await KurrentContractBackend.CreateAsync(_fixture);
+        await SubscriptionHealthContract.VerifyAsync(backend.Store, backend.Health);
+    }
+
+    [Fact]
     public async Task An_empty_aggregate_feed_reports_head_position_zero()
     {
         var container = await _fixture.StartNodeAsync();

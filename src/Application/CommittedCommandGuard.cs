@@ -6,15 +6,21 @@ internal static class CommittedCommandGuard
 {
     public static async Task CheckAsync(IEventStore store, StreamId stream, ICommandContext? context, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(context?.IdempotencyKey)
-            && await store.HasCommittedCommandAsync(stream, context.IdempotencyKey, ct))
-            throw new CommandAlreadyCommittedException();
+        if (!string.IsNullOrWhiteSpace(context?.IdempotencyKey))
+            CheckReceipt(await store.ReadCommandReceiptAsync(stream, context.IdempotencyKey, ct), context);
     }
 
     public static void Check(IEnumerable<EventMetadata> history, ICommandContext? context)
     {
-        if (!string.IsNullOrWhiteSpace(context?.IdempotencyKey)
-            && history.Any(e => e.IdempotencyKey == context.IdempotencyKey))
-            throw new CommandAlreadyCommittedException();
+        if (!string.IsNullOrWhiteSpace(context?.IdempotencyKey))
+            CheckReceipt(history.FirstOrDefault(e => e.IdempotencyKey == context.IdempotencyKey), context);
+    }
+
+    private static void CheckReceipt(EventMetadata? receipt, ICommandContext context)
+    {
+        if (receipt is null) return;
+        if (context.CommandFingerprint is { } requested)
+            IdempotencyConflictException.EnsureMatch(receipt.CommandFingerprint, requested);
+        throw new CommandAlreadyCommittedException();
     }
 }

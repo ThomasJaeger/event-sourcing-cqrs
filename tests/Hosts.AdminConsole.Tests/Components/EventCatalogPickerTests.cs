@@ -55,6 +55,7 @@ public class EventCatalogPickerTests : BunitContext
         details.Inputs.Should().Equal(Id(correlations));
         cut.Find("input").GetAttribute("value").Should().Be(Id(correlations));
         cut.Find("h2[data-detail-heading]").TextContent.Should().Contain(Id(correlations));
+        if (!correlations) Button(cut, "JSON").Click();
         cut.Find("pre").TextContent.Should().Contain("catalog-selection-payload");
     }
 
@@ -141,6 +142,7 @@ public class EventCatalogPickerTests : BunitContext
         cut.Markup.Should().Contain(correlations ? "No correlation ids found" : "No aggregate stream ids found");
         EnterManually(cut, correlations);
         details.Inputs.Should().Equal(Id(correlations));
+        if (!correlations) Button(cut, "JSON").Click();
         cut.Find("pre").TextContent.Should().Contain("catalog-selection-payload");
         Button(cut, "Next").HasAttribute("disabled").Should().BeTrue();
     }
@@ -257,17 +259,21 @@ public class EventCatalogPickerTests : BunitContext
         }
     }
 
-    private sealed class DetailsStub : IStreamInspector, ICorrelationTracer
+    private sealed class DetailsStub : InspectorTestDouble, ICorrelationTracer
     {
         public List<string> Inputs { get; } = [];
         public bool Wait { get; set; }
         public CancellationToken ReadToken { get; private set; }
         private static EventMetadata Metadata => new(Guid.NewGuid(), FirstCorrelation, Guid.NewGuid(), Guid.NewGuid(), "test", Occurred, WellKnownTenants.Default);
-        public async Task<StreamInspectionResult> InspectStreamAsync(string streamIdInput, CancellationToken ct)
+        public override async Task<StreamInspectionResult> InspectStreamAsync(
+            string streamIdInput, string? requestedVersion, int? upperVersion, CancellationToken ct)
         {
             await RecordAsync(streamIdInput, ct);
-            return new(StreamInspectionOutcome.Found, [new(1, "OrderPlaced", 1, Occurred, 10, "{\"marker\":\"catalog-selection-payload\"}", Metadata)]);
+            return new(StreamInspectionOutcome.Found, [new(1, "OrderPlaced", 1, Occurred, 10, Metadata)], 1, 1);
         }
+        public override Task<string> ReadPayloadAsync(string streamId, int version, CancellationToken ct)
+            => Task.FromResult("""{"marker":"catalog-selection-payload"}""");
+
         public async Task<CorrelationTraceView> TraceCorrelationAsync(string correlationIdInput, CancellationToken ct)
         {
             await RecordAsync(correlationIdInput, ct);

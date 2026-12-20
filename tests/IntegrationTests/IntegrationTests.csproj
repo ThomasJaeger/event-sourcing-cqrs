@@ -17,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hosts\Api\Hosts.Api.csproj" />
+    <ProjectReference Include="..\..\src\Hosts\Workers\Workers.csproj" Aliases="WorkersHost" />
     <ProjectReference Include="..\..\src\Infrastructure\EventStore.DynamoDb\EventStore.DynamoDb.csproj" />
     <ProjectReference Include="..\..\src\Infrastructure\EventStore.Kurrent\EventStore.Kurrent.csproj" />
     <ProjectReference Include="..\..\src\Infrastructure\EventStore.Postgres\EventStore.Postgres.csproj" />

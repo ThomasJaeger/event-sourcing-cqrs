@@ -8,11 +8,6 @@ using EventSourcingCqrs.Application.Commands.Sales;
 using EventSourcingCqrs.Application.Queries.Fulfillment;
 using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
-using EventSourcingCqrs.Domain.Access;
-using EventSourcingCqrs.Domain.Billing;
-using EventSourcingCqrs.Domain.Fulfillment;
-using EventSourcingCqrs.Domain.Sales;
-using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Hosts.Api;
 using EventSourcingCqrs.Hosts.Api.Authentication;
 using EventSourcingCqrs.Hosts.Api.Endpoints;
@@ -52,18 +47,7 @@ var readModelConnectionString = builder.Configuration["READ_MODEL_CONNECTION_STR
 EventStoreProviderSelection.ValidateConnectionString(
     eventStoreProvider, eventStoreConnectionString, dynamoDbServiceUrl, dynamoDbTableName);
 
-// Aggregate event types so the event store serializes them on append and resolves
-// them when the command handlers this host dispatches rehydrate aggregates. The
-// Api host registers no process-manager-event or delay-queue-command providers: it
-// neither reads PM streams nor schedules timeouts, both Workers-host concerns.
-builder.Services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
-// The OrderDrafted version-1 lineage's upcaster, composed into the pipeline beside its event types
-// (Chapter 11: Upcasting).
-builder.Services.AddSingleton<IEventUpcaster, OrderDraftedV1ToV2>();
-builder.Services.AddSingleton<IEventTypeProvider, FulfillmentEventTypeProvider>();
-builder.Services.AddSingleton<IEventTypeProvider, BillingEventTypeProvider>();
-// SKU ownership initialization reads the authoritative feed, including bootstrap role events.
-builder.Services.AddSingleton<IEventTypeProvider, AccessEventTypeProvider>();
+builder.Services.AddAggregateEventSchema();
 
 // Query types so the /queries endpoint (Commit 14) resolves an envelope
 // discriminator to a CLR query type through QueryTypeRegistry (ADR 0022).

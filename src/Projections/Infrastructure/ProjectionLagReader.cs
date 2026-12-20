@@ -40,13 +40,22 @@ public sealed class ProjectionLagReader
         _projectionNames = roster.Names;
     }
 
-    public async Task<IReadOnlyList<ProjectionLag>> ReadAsync(CancellationToken ct)
+    public Task<IReadOnlyList<ProjectionLag>> ReadAsync(CancellationToken ct)
+        => ReadAsync(null, ct);
+
+    // Reuse a worker-health capture when available. Each position then matches
+    // the successful delivery time displayed beside it.
+    public async Task<IReadOnlyList<ProjectionLag>> ReadAsync(
+        IReadOnlyList<ConsumerProgress>? progress, CancellationToken ct)
     {
+        var captured = progress?.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var checkpoints = new List<(string Name, long Position)>(_projectionNames.Count);
         foreach (var name in _projectionNames)
         {
             ct.ThrowIfCancellationRequested();
-            checkpoints.Add((name, await _checkpointStore.GetPositionAsync(name, ct)));
+            checkpoints.Add((name, captured is null
+                ? await _checkpointStore.GetPositionAsync(name, ct)
+                : captured.GetValueOrDefault(name)?.Position ?? 0));
         }
 
         // The head is global and identical for every projection, so read it once, and read it last

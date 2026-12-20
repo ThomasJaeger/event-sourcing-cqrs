@@ -36,6 +36,13 @@ public sealed class LoggingCommandBehavior<TCommand> : ICommandPipelineBehavior<
                 "Command {CommandType} completed in {ElapsedMs}ms (correlation {CorrelationId})",
                 typeof(TCommand).Name, stopwatch.ElapsedMilliseconds, correlationId);
         }
+        catch (IdempotencyConflictException)
+        {
+            _logger.LogWarning(
+                "Command {CommandType} reused an incompatible key (correlation {CorrelationId})",
+                typeof(TCommand).Name, correlationId);
+            throw;
+        }
         catch (ConcurrencyException conflict)
         {
             // Concurrent writers can lose the expected-version check. Keep a

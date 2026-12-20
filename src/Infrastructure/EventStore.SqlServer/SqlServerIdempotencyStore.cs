@@ -5,12 +5,6 @@ using Microsoft.Data.SqlClient;
 
 namespace EventSourcingCqrs.Infrastructure.EventStore.SqlServer;
 
-// Hand-rolled SQL Server implementation of IIdempotencyStore (ADR 0016). ExistsAsync is the eager
-// check; TryRecordAsync is the lazy fallback that decides a race.
-//
-// Duplicated from the PostgreSQL adapter per ADR 0004, which is not a formality here: the two
-// implementations share a contract and share no SQL, because the insert-if-absent idiom is
-// engine-specific and this is the one place a naive translation would be silently wrong.
 public sealed class SqlServerIdempotencyStore : IIdempotencyStore
 {
     private readonly ISqlServerConnectionFactory _factory;
@@ -19,6 +13,39 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
+    }
+
+    public async Task<CommandClaim> ClaimAsync(
+        TenantId tenant, string idempotencyKey, string fingerprint, CancellationToken ct)
+    {
+        IdempotencyKeys.RequireValid(idempotencyKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
+        await using var connection = await _factory.OpenConnectionAsync(ct);
+        // Lock only for the insert-if-absent statement. Release the key
+        // range before the command enters the workflow and aggregate locks.
+        await using var cmd = new SqlCommand("""
+            INSERT INTO event_store.command_intents (tenant_id, idempotency_key_bytes, request_fingerprint)
+            SELECT @tenant, @bytes, CASE WHEN EXISTS (
+                SELECT 1 FROM event_store.command_idempotency
+                WHERE tenant_id = @tenant AND idempotency_key_bytes = @bytes)
+                THEN NULL ELSE @fingerprint END
+            WHERE NOT EXISTS (
+                SELECT 1 FROM event_store.command_intents WITH (UPDLOCK, HOLDLOCK)
+                WHERE tenant_id = @tenant AND idempotency_key_bytes = @bytes);
+
+            SELECT i.request_fingerprint, CAST(IIF(c.tenant_id IS NULL, 0, 1) AS bit)
+            FROM event_store.command_intents i
+            LEFT JOIN event_store.command_idempotency c
+              ON c.tenant_id = i.tenant_id AND c.idempotency_key_bytes = i.idempotency_key_bytes
+            WHERE i.tenant_id = @tenant AND i.idempotency_key_bytes = @bytes
+            """, connection);
+        AddUuid(cmd, "tenant", tenant.Value);
+        AddKeyBytes(cmd, idempotencyKey);
+        cmd.Parameters.Add("@fingerprint", SqlDbType.VarChar, -1).Value = fingerprint;
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidOperationException("The command binding disappeared during dispatch.");
+        return new CommandClaim(reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1));
     }
 
     public async Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)

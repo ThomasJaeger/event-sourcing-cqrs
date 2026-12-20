@@ -10,4 +10,9 @@ namespace EventSourcingCqrs.Domain.Sales.Events;
 public sealed record OrderDraftedV1(
     Guid OrderId,
     Guid CustomerId,
-    DateTime DraftedUtc) : IDomainEvent;
+    DateTime DraftedUtc) : IDomainEvent
+{
+    // The original shape had no channel. Early Chapter 18 writers also stamped
+    // some channel-bearing drafts as v1. Keep that value when replaying them.
+    public string? Channel { get; init; }
+}

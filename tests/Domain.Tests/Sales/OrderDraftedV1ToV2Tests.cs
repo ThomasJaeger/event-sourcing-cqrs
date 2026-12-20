@@ -19,6 +19,13 @@ public class OrderDraftedV1ToV2Tests
 {
     private static readonly OrderDraftedV1ToV2 Upcaster = new();
 
+    [Fact]
+    public void Legacy_migration_writer_channel_is_preserved()
+    {
+        var draft = new OrderDraftedV1(Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow) { Channel = "partner" };
+        Upcaster.Upcast(draft).Channel.Should().Be("partner");
+    }
+
     // (a) The typical case: ordinary identifiers and an ordinary timestamp.
     [Fact]
     public void Upcast_carries_every_member_forward_and_defaults_the_channel()

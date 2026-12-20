@@ -15,6 +15,10 @@ public sealed record EventMetadata(
     [JsonPropertyName("idempotency_key")]
     public string? IdempotencyKey { get; init; }
 
+    [JsonPropertyName("command_fingerprint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommandFingerprint { get; init; }
+
     // Stamps metadata for the first event a command handler raises. The
     // command's bus-generated CommandId becomes the event's CausationId, so
     // every event's causation chain ultimately points back to a command. The
@@ -29,7 +33,11 @@ public sealed record EventMetadata(
             ActorId: context.ActorId,
             Source: context.ServiceName,
             OccurredUtc: context.UtcNow().UtcDateTime,
-            Tenant: tenant) { IdempotencyKey = context.IdempotencyKey };
+            Tenant: tenant)
+        {
+            IdempotencyKey = context.IdempotencyKey,
+            CommandFingerprint = context.CommandFingerprint
+        };
 
     // Stamps metadata for an event caused by the prior event in the same
     // SaveAsync batch (Ch 8 line 1066). CausationId points to the prior event's
@@ -43,5 +51,9 @@ public sealed record EventMetadata(
             ActorId: ActorId,
             Source: Source,
             OccurredUtc: occurredUtc,
-            Tenant: Tenant) { IdempotencyKey = IdempotencyKey };
+            Tenant: Tenant)
+        {
+            IdempotencyKey = IdempotencyKey,
+            CommandFingerprint = CommandFingerprint
+        };
 }

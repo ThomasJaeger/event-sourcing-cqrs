@@ -75,7 +75,7 @@
                     ? ex.Message
                     : "The order draft request was invalid.";
         }
-        catch (ApiBusinessRuleException ex)
+        catch (ApiCommandRejectedException ex)
         {
             failureMessage = ex.Message;
         }

@@ -1,8 +1,10 @@
+using System.Text.Json;
 using EventSourcingCqrs.Hosts.Workers;
 using EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 using EventSourcingCqrs.Infrastructure.EventStore.SqlServer;
 using EventSourcingCqrs.Infrastructure.Migrations.Postgres;
+using EventSourcingCqrs.Projections.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -66,6 +68,31 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     cts.Cancel();
 };
+
+// Resolve the normal provider graph without starting hosted services or running
+// migrations, provisioning, bootstrap writes, subscriptions or catch-up.
+if (args.Contains("--status", StringComparer.Ordinal))
+{
+    if (args.Length != 1)
+    {
+        Console.Error.WriteLine("Usage: Workers --status");
+        return 64;
+    }
+    try
+    {
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+        using var statusHost = WorkersHostFactory.Build(
+            eventStoreProvider, eventStoreAddress, readModelConnectionString, dynamoDbTableName);
+        var status = await statusHost.Services.GetRequiredService<WorkerHealthReader>().ReadAsync(cts.Token);
+        Console.WriteLine(JsonSerializer.Serialize(status, JsonSerializerOptions.Web));
+        return status.NeedsAttention ? 2 : status.Dispatch.Incomplete ? 3 : 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Worker status unavailable ({ex.GetType().Name}). Check configuration, migrations and connectivity.");
+        return 1;
+    }
+}
 
 try
 {

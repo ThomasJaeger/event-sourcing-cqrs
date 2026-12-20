@@ -20,11 +20,11 @@ A reader who finds no code for a chapter has not found a hole. The implementatio
 | 8, Event Sourcing | `src/Domain.Abstractions/` for the ports; `src/Infrastructure/EventStore.Postgres/` and its three peers for the adapters; `src/Infrastructure/Outbox/` |
 | 9, Aggregates in Practice | `src/Domain/Sales/`, `src/Domain/Fulfillment/`, `src/Domain/Billing/`, `src/Domain/Access/`; `tests/Domain.Tests/` |
 | 10, Workflows and Sagas | `src/ProcessManagers/`; `tests/ProcessManagers.Tests/` |
-| 11, Event Versioning | `src/Infrastructure/Versioning/` |
+| 11, Event Versioning | `src/Infrastructure/Versioning/` and the [shared aggregate schema](../src/Application/AggregateEventSchema.cs) |
 | 12, Snapshots | `src/Application/` for the snapshotting repository; `src/Infrastructure/EventStore.Postgres/` and `src/Infrastructure/EventStore.SqlServer/` for the two native snapshot stores. The other two engines compose the PostgreSQL store against the read-model database rather than shipping their own; ADR 0051 records why |
 | 13, CQRS | `src/Projections/`; `src/Infrastructure/ReadModels.Postgres/`; `src/Application/` for the command and query buses |
 | 16, Testing | `tests/`, thirteen projects; `tests/EventStore.ContractTests/` for the engine-agnostic suite |
-| 17, Production Support | `src/Hosts/AdminConsole/`; `src/Projections/Infrastructure/` for the lag reader and the replayer |
+| 17, Production Support | `src/Hosts/AdminConsole/`, [worker health](../src/Projections/Infrastructure/WorkerHealthReader.cs), [stream inspection](../src/Hosts/AdminConsole/Browser/StreamInspector.cs) and `src/Projections/Infrastructure/` for replay |
 | 18, Migrating Legacy Systems | `src/Migration/`, with its own README |
 
 ## What the chapters teach and this implementation does not build

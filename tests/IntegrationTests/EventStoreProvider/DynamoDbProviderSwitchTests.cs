@@ -34,6 +34,10 @@ public sealed class DynamoDbProviderSwitchTests : IClassFixture<DynamoDbProvider
     public DynamoDbProviderSwitchTests(DynamoDbProviderApiFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public Task Order_history_reads_the_selected_store_before_projections_run()
+        => ProviderOrderHistory.VerifyAsync(_fixture.Factory.CreateClient());
+
+    [Fact]
     public async Task Selecting_the_DynamoDb_provider_appends_the_command_event_to_DynamoDb()
     {
         var client = _fixture.Factory.CreateClient();

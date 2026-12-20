@@ -32,7 +32,8 @@ public class DynamoDbEventStore_Contract_Tests : EventStoreContractTests, IClass
 {
     private readonly LocalStackFixture _fixture;
 
-    public DynamoDbEventStore_Contract_Tests(LocalStackFixture fixture) => _fixture = fixture;
+    public DynamoDbEventStore_Contract_Tests(LocalStackFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+        : base(output) => _fixture = fixture;
 
     protected override async Task<IEventStoreContractBackend> CreateBackendAsync()
         => await DynamoDbContractBackend.CreateAsync(_fixture);

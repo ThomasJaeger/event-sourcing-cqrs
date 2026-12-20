@@ -136,6 +136,10 @@ public sealed class IdempotencyBehaviorTests
         public int ExistsCalls { get; private set; }
         public List<(string Key, string CommandType)> Recorded { get; } = new();
 
+        public async Task<CommandClaim> ClaimAsync(
+            TenantId tenant, string key, string fingerprint, CancellationToken ct)
+            => new(fingerprint, await ExistsAsync(tenant, key, ct));
+
         public Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)
         {
             ExistsCalls++;

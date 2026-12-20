@@ -100,6 +100,9 @@ public static class ServiceCollectionExtensions
         });
 
         services.TryAddSingleton<IEventStore, KurrentEventStore>();
+        services.TryAddSingleton<IEventStreamPageReader>(sp => (IEventStreamPageReader)sp.GetRequiredService<IEventStore>());
+        services.TryAddSingleton<IBoundedEventStreamReader, BoundedHistoryReader>();
+        services.TryAddSingleton<IDispatchHealthReader, KurrentDispatchHealthReader>();
 
         return services;
     }

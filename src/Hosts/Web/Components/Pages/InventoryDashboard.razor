@@ -243,7 +243,7 @@ else
         {
             FailOperation(ValidationMessage(ex, "The create request was invalid."));
         }
-        catch (ApiBusinessRuleException ex)
+        catch (ApiCommandRejectedException ex)
         {
             FailOperation(ex.Message);
         }
@@ -275,7 +275,7 @@ else
         {
             FailOperation(ValidationMessage(ex, "The adjustment was invalid."));
         }
-        catch (ApiBusinessRuleException ex)
+        catch (ApiCommandRejectedException ex)
         {
             FailOperation(ex.Message);
         }

@@ -51,6 +51,11 @@ public sealed class ExceptionMappingMiddleware
             await WriteError(context, StatusCodes.Status422UnprocessableEntity,
                 new { code = "RULE_VIOLATED", message = ex.Message });
         }
+        catch (IdempotencyConflictException ex)
+        {
+            var code = ex.Unverified ? "IDEMPOTENCY_UNVERIFIED" : "IDEMPOTENCY_CONFLICT";
+            await WriteError(context, StatusCodes.Status409Conflict, new { code, message = ex.Message });
+        }
         catch (ConcurrencyException ex)
         {
             await WriteError(context, StatusCodes.Status409Conflict,

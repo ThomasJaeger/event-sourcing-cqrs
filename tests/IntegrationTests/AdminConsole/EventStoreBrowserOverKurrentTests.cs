@@ -14,16 +14,10 @@ using Xunit;
 
 namespace EventSourcingCqrs.IntegrationTests.AdminConsole;
 
-// Slice 5's browser done-when (ADR 0047, "The Event Store Browser works against KurrentDB").
-// The browser's read seam, IStreamInspector, reads one aggregate stream through IEventStore and
-// re-serializes payloads; it is engine-agnostic over the port, so composing it over a Kurrent-composed
-// IEventStore and reading back an appended stream is the seam-level evidence the done-when is met.
-//
-// Trade named: this pins the SEAM over KurrentEventStore, which passes today because IStreamInspector is
-// already engine-agnostic, rather than booting the AdminConsole host under Kurrent. The host composing
-// this seam on its Kurrent arm is AdminConsoleProviderCompositionTests' Kurrent case, which runs RED
-// against the inline guard until the GREEN slice composes the arm. Together they cover the done-when:
-// the seam reads Kurrent here, and the host composes it there.
+// ADRs 0047 and 0058. Exercise the actual KurrentDB reader through the inspector.
+// The initial page needs only headers. Requesting JSON separately must hydrate
+// the selected payload through the same schema used for aggregate replay.
+// AdminConsoleProviderCompositionTests covers registration in the host.
 public sealed class EventStoreBrowserOverKurrentTests : IAsyncLifetime
 {
     private static readonly DateTime SeedTime = new(2026, 5, 14, 12, 0, 0, DateTimeKind.Utc);
@@ -48,8 +42,8 @@ public sealed class EventStoreBrowserOverKurrentTests : IAsyncLifetime
         services.AddKurrentEventStore(opts => opts.ConnectionString = connectionString);
         await using var provider = services.BuildServiceProvider();
         var eventStore = provider.GetRequiredService<IEventStore>();
-        var inspector = new StreamInspector(
-            eventStore, provider.GetRequiredService<JsonSerializerOptions>());
+        IStreamInspector inspector = new StreamInspector(
+            provider.GetRequiredService<IEventStreamPageReader>(), provider.GetRequiredService<JsonSerializerOptions>());
 
         var orderId = Guid.NewGuid();
         var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
@@ -64,6 +58,6 @@ public sealed class EventStoreBrowserOverKurrentTests : IAsyncLifetime
         result.Outcome.Should().Be(StreamInspectionOutcome.Found);
         result.Events.Should().ContainSingle();
         result.Events[0].EventType.Should().Be(nameof(OrderDrafted));
-        result.Events[0].PayloadJson.Should().Contain(orderId.ToString());
+        (await inspector.ReadPayloadAsync(stream.Value, 1, default)).Should().Contain(orderId.ToString());
     }
 }

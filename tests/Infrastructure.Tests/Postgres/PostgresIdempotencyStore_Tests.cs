@@ -21,6 +21,14 @@ public class PostgresIdempotencyStore_Tests : IClassFixture<PostgresFixture>
         => new(new NpgsqlConnectionFactory(dataSource));
 
     [Fact]
+    public async Task First_claim_is_atomic_tenant_scoped_and_uses_the_exact_key()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(await _fixture.CreateMigratedDatabaseAsync());
+        var store = NewStore(dataSource);
+        await CommandClaimContract.VerifyAsync(store);
+    }
+
+    [Fact]
     public async Task ExistsAsync_returns_false_for_an_unrecorded_key()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();

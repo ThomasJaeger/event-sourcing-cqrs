@@ -1,26 +1,35 @@
 @using EventSourcingCqrs.Hosts.AdminConsole.Browser
 @using EventSourcingCqrs.Domain.Abstractions
+@using EventSourcingCqrs.Application.Queries.Sales
+@using System.Globalization
+@implements IDisposable
+@inject IStreamInspector Inspector
 
-@if (missingVersion)
+@if (page.MissingVersion)
 {
     <p role="alert" class="notice mb-4">The requested version is absent from this capture. Showing the latest recorded event.</p>
 }
-@if (Result.HistoryNotice is not null)
+@if (IsOrder && page.UpperVersion > OrderHistoryReader.MaxEvents)
 {
-    <p class="notice mb-4">@Result.HistoryNotice Payloads and metadata are still available.</p>
+    <p class="notice mb-4">State comparison is limited to @OrderHistoryReader.MaxEvents events. Payloads and metadata are still available.</p>
+}
+@if (pageError)
+{
+    <p role="alert" class="notice mb-4">Unable to load that page. Try again or refresh the stream.</p>
 }
 <div class="event-inspector panel">
     <section class="event-list" aria-label="Events in stream">
         <div class="panel-heading">
-            <h3>Stream events</h3><span class="event-count">@Result.Events.Count</span>
+            <h3>Stream events</h3><span class="event-count">@(page.UpperVersion)</span>
         </div>
+        <p class="description">Versions @(First)–@(Last) of @(page.UpperVersion)</p>
         <ol>
-            @for (var i = Start; i < Math.Min(Start + PageSize, Result.Events.Count); i++)
+            @for (var i = 0; i < page.Events.Count; i++)
             {
-                var index = i;
-                var item = Result.Events[index];
-                <li @key="index">
-                    <button type="button" @onclick="() => Select(index)" aria-pressed="@(selected == index ? "true" : "false")"
+                var item = page.Events[i];
+                <li @key="item.StreamVersion">
+                    <button type="button" disabled="@busy" @onclick="() => SelectAsync(item.StreamVersion)"
+                            aria-pressed="@(Current.StreamVersion == item.StreamVersion ? "true" : "false")"
                             aria-controls="event-detail" data-event-version="@item.StreamVersion">
                         <span class="version">v@(item.StreamVersion)</span>
                         <span class="event-title">@item.EventType<small>Position @item.GlobalPosition</small></span>
@@ -28,13 +37,13 @@
                 </li>
             }
         </ol>
-        @if (Result.Events.Count > PageSize)
+        @if (page.UpperVersion > StreamInspectionResult.PageSize)
         {
             <nav class="event-pagination" aria-label="Stream events">
-                <button type="button" class="button secondary" disabled="@(Start == 0)"
-                        @onclick="() => Select(Start - 1)">Earlier</button>
-                <button type="button" class="button secondary" disabled="@(Start + PageSize >= Result.Events.Count)"
-                        @onclick="() => Select(Start + PageSize)">Later</button>
+                <button type="button" class="button secondary" disabled="@(busy || First == 1)"
+                        @onclick="() => PageAsync(First - 1)">Earlier</button>
+                <button type="button" class="button secondary" disabled="@(busy || Last == page.UpperVersion)"
+                        @onclick="() => PageAsync(Last + 1)">Later</button>
             </nav>
         }
     </section>
@@ -42,17 +51,25 @@
         <p class="event-kicker"><WorkspaceIcon Name="layers" /> Version @Current.StreamVersion · Schema @Current.EventVersion</p>
         <h3>@Current.EventType</h3>
         <div class="detail-views" role="group" aria-label="Inspect this event">
-            @if (Result.OrderHistory is not null)
+            @if (CanCompare)
             {
-                <button type="button" aria-pressed="@Pressed(View.Change)" @onclick="() => view = View.Change">Change</button>
+                <button type="button" aria-pressed="@Pressed(View.Change)" disabled="@busy" @onclick="() => ShowAsync(View.Change)">Change</button>
             }
-            <button type="button" aria-pressed="@Pressed(View.Metadata)" @onclick="() => view = View.Metadata">Event metadata</button>
-            <button type="button" aria-pressed="@Pressed(View.Payload)" @onclick="() => view = View.Payload">JSON</button>
+            <button type="button" aria-pressed="@Pressed(View.Metadata)" disabled="@busy" @onclick="() => ShowAsync(View.Metadata)">Event metadata</button>
+            <button type="button" aria-pressed="@Pressed(View.Payload)" disabled="@busy" @onclick="() => ShowAsync(View.Payload)">JSON</button>
         </div>
-        @if (view == View.Change && Result.OrderHistory is { } history)
+        @if (busy)
         {
-            var step = history.Steps[selected];
-            var prior = selected == 0 ? null : history.Steps[selected - 1];
+            <p role="status" class="description">Loading event…</p>
+        }
+        else if (detailError)
+        {
+            <p role="alert" class="notice">Unable to load this view. Try again or inspect the metadata.</p>
+        }
+        else if (view == View.Change && change is not null)
+        {
+            var step = change.After;
+            var prior = change.Before;
             <dl class="event-facts">
                 <dt>Order status</dt>
                 <dd class="change-state">
@@ -75,13 +92,17 @@
                 <p>@step.Description</p>
             </div>
         }
+        else if (view == View.Change)
+        {
+            <p class="notice">The order state could not be reconstructed. Payloads and metadata are still available.</p>
+        }
         else if (view == View.Metadata)
         {
             <MetadataFields Metadata="Current.Metadata" />
         }
         else
         {
-            <JsonPayload Value="@Current.PayloadJson" Label="Interpreted event payload" />
+            <JsonPayload Value="@(payload!)" @key="Current.StreamVersion" Label="Interpreted event payload" />
             <p class="description mt-3">
                 Uses the current event schema.
                 @if (Store is not { CanAudit: false })
@@ -106,35 +127,88 @@
     [Parameter] public string? Version { get; set; }
     [CascadingParameter] private ConsoleStore? Store { get; set; }
 
+    private readonly CancellationTokenSource lifetime = new();
     private enum View { Change, Metadata, Payload }
-    private const int PageSize = 8;
-    private int selected;
-    private bool missingVersion;
-    private View view;
-    private InspectedEvent Current => Result.Events[selected];
-    private int Start => selected / PageSize * PageSize;
+    private StreamInspectionResult page = null!;
+    private bool busy;
+    private bool pageError;
+    private bool detailError;
+    private string? payload;
+    private OrderChange? change;
+    private View view = View.Metadata;
+    private int First => page.Events[0].StreamVersion;
+    private int Last => page.Events[^1].StreamVersion;
+    private EventHeader Current => page.Events[page.SelectedVersion - First];
+    private bool IsOrder => StreamId.StartsWith("order:", StringComparison.Ordinal);
+    private bool CanCompare => IsOrder && page.UpperVersion <= OrderHistoryReader.MaxEvents;
     private string Pressed(View value) => view == value ? "true" : "false";
 
-    protected override void OnInitialized()
+    protected override Task OnInitializedAsync()
     {
-        selected = Result.Events.Count - 1;
-        view = Result.OrderHistory is null ? View.Payload : View.Change;
-        if (string.IsNullOrEmpty(Version)) return;
-        if (int.TryParse(Version, out var target))
-        {
-            for (var i = 0; i < Result.Events.Count; i++)
-            {
-                if (Result.Events[i].StreamVersion != target) continue;
-                selected = i;
-                return;
-            }
-        }
-        missingVersion = true;
+        page = Result;
+        // A version link from the example asks for the state change. Keep the
+        // initial read within one page even for a link deep in a large order.
+        return CanCompare && !string.IsNullOrEmpty(Version) && !page.MissingVersion
+            && page.SelectedVersion <= StreamInspectionResult.PageSize
+                ? ShowAsync(View.Change) : Task.CompletedTask;
     }
 
-    private void Select(int index)
+    private async Task PageAsync(int version)
     {
-        selected = index;
-        missingVersion = false;
+        if (busy || lifetime.IsCancellationRequested) return;
+        busy = true;
+        pageError = false;
+        try
+        {
+            var next = await Inspector.InspectStreamAsync(StreamId, version.ToString(CultureInfo.InvariantCulture),
+                page.UpperVersion, lifetime.Token);
+            if (lifetime.IsCancellationRequested) return;
+            page = next;
+            ResetDetails();
+            view = View.Metadata;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { pageError = true; }
+        finally { busy = false; }
+    }
+
+    private Task SelectAsync(int version)
+    {
+        if (busy || lifetime.IsCancellationRequested || version == page.SelectedVersion) return Task.CompletedTask;
+        page = page with { SelectedVersion = version, MissingVersion = false };
+        ResetDetails();
+        return ShowAsync(view);
+    }
+
+    private void ResetDetails()
+    {
+        payload = null;
+        change = null;
+        detailError = false;
+        pageError = false;
+    }
+
+    private async Task ShowAsync(View requested)
+    {
+        if (busy || lifetime.IsCancellationRequested) return;
+        view = requested;
+        detailError = false;
+        busy = true;
+        try
+        {
+            if (view == View.Payload)
+                payload ??= await Inspector.ReadPayloadAsync(StreamId, Current.StreamVersion, lifetime.Token);
+            else if (view == View.Change)
+                change ??= await Inspector.ReadOrderChangeAsync(StreamId, Current.StreamVersion, lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { detailError = true; }
+        finally { busy = false; }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
     }
 }

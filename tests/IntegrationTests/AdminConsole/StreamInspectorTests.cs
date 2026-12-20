@@ -46,8 +46,11 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
 
         result.Outcome.Should().Be(StreamInspectionOutcome.Found);
         result.Events.Should().HaveCount(2);
-        result.OrderHistory!.Steps.Select(step => step.Version).Should().Equal(1, 2);
-        result.OrderHistory.Steps[^1].Snapshot.Status.Should().Be(OrderStatus.Placed);
+        result.UpperVersion.Should().Be(2);
+        var change = await inspector.ReadOrderChangeAsync(stream.Value, 2, default);
+        change!.Before!.Version.Should().Be(1);
+        change.After.Version.Should().Be(2);
+        change.After.Snapshot.Status.Should().Be(OrderStatus.Placed);
         var first = result.Events[0];
         first.StreamVersion.Should().Be(1);
         first.EventType.Should().Be(nameof(OrderDrafted));
@@ -56,7 +59,7 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
         first.GlobalPosition.Should().BeGreaterThan(0);
         // The payload re-serializes the concrete event, not the IDomainEvent marker: the order id is in
         // the JSON, so a polymorphic-default empty object would fail this assertion.
-        first.PayloadJson.Should().Contain(orderId.ToString());
+        (await inspector.ReadPayloadAsync(stream.Value, 1, default)).Should().Contain(orderId.ToString());
         first.Metadata.Should().NotBeNull();
     }
 
@@ -73,9 +76,10 @@ public class StreamInspectorTests : IClassFixture<AdminConsoleAdmitFixture>
         var result = await sp.GetRequiredService<IStreamInspector>().InspectStreamAsync(stream.Value, CancellationToken.None);
 
         result.Outcome.Should().Be(StreamInspectionOutcome.Found);
-        result.OrderHistory.Should().BeNull();
-        result.HistoryNotice.Should().NotBeNullOrWhiteSpace();
-        result.Events.Should().ContainSingle().Which.PayloadJson.Should().Contain(orderId.ToString());
+        result.Events.Should().ContainSingle();
+        var inspector = sp.GetRequiredService<IStreamInspector>();
+        (await inspector.ReadOrderChangeAsync(stream.Value, 1, default)).Should().BeNull();
+        (await inspector.ReadPayloadAsync(stream.Value, 1, default)).Should().Contain(orderId.ToString());
     }
 
     [Fact]

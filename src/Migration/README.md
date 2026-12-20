@@ -6,6 +6,10 @@ system's own hosts, and it exists to be read and run, not to migrate a productio
 database. Each pattern turns legacy order writes into domain events on the same event
 store the rest of the repository uses, and the demo narrates each one on the console.
 
+In v1.3.0 this demo uses the [shared Sales event schema](../Application/AggregateEventSchema.cs).
+New `OrderDrafted` events carry version 2. The reader preserves a channel stored by
+an earlier demo under version 1 and uses the historical default when it is absent.
+
 ## Running it
 
 You need Docker. From the repository root:

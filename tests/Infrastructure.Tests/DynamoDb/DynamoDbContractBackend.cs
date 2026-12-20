@@ -45,6 +45,7 @@ internal sealed class DynamoDbContractBackend : IEventStoreContractBackend, IUpc
     }
 
     public IEventStore Store { get; }
+    public IDispatchHealthReader Health => _provider.GetRequiredService<IDispatchHealthReader>();
 
     // The head reader rides this backend rather than a Compose helper of its own, because it needs
     // the same provisioned table the store writes to and the shared contract suite ignores members

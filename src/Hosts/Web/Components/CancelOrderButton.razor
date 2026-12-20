@@ -81,7 +81,7 @@
                     ? "The cancel request was invalid."
                     : ex.Message);
         }
-        catch (ApiBusinessRuleException ex)
+        catch (ApiCommandRejectedException ex)
         {
             state = BadgeState.Failed;
             badgeMessage = "Cancel failed";

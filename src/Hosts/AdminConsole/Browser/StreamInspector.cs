@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Domain.Abstractions;
@@ -5,89 +6,93 @@ using EventSourcingCqrs.Domain.Sales.Events;
 
 namespace EventSourcingCqrs.Hosts.AdminConsole.Browser;
 
-// The single implementation of IStreamInspector. It reads one aggregate stream through IEventStore and
-// shapes it for operator display. The checks run in a fixed precedence, each guarding the next: parse
-// first, so a malformed id never reaches the store; then the pm-prefix pre-detection, so a process-manager
-// stream returns ProcessManagerUnsupported before ReadStreamAsync would throw UnknownEventTypeException on
-// a PM event type the aggregate registry does not hold; then the read. The payload is re-serialized against
-// its runtime type with the same JsonSerializerOptions the store writes with (snake_case,
-// TenantIdJsonConverter), so the displayed JSON matches the stored shape. Serializing against the static
-// IDomainEvent marker would drop the concrete event's properties.
-public sealed class StreamInspector : IStreamInspector
+public sealed class StreamInspector(IEventStreamPageReader reader, JsonSerializerOptions jsonOptions) : IStreamInspector
 {
-    private readonly IEventStore _eventStore;
-    private readonly JsonSerializerOptions _jsonOptions;
-
-    public StreamInspector(IEventStore eventStore, JsonSerializerOptions jsonOptions)
+    public async Task<StreamInspectionResult> InspectStreamAsync(
+        string streamIdInput, string? requestedVersion, int? upperVersion, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(eventStore);
-        ArgumentNullException.ThrowIfNull(jsonOptions);
-        _eventStore = eventStore;
-        _jsonOptions = jsonOptions;
-    }
-
-    public async Task<StreamInspectionResult> InspectStreamAsync(string streamIdInput, CancellationToken ct)
-    {
-        StreamId streamId;
+        StreamId stream;
         try
         {
-            streamId = StreamId.Parse(streamIdInput);
+            stream = StreamId.Parse(streamIdInput);
         }
         catch (ArgumentException)
         {
-            return new StreamInspectionResult(StreamInspectionOutcome.InvalidFormat, []);
+            return new(StreamInspectionOutcome.InvalidFormat, []);
         }
 
-        // Pre-detect a process-manager stream by the pm- prefix, the same convention the event store
-        // filters aggregate reads with (stream_id NOT LIKE 'pm-%'). Returning it as unsupported here keeps
-        // the aggregate read from running and throwing on a PM event type the aggregate registry lacks.
-        if (streamId.Value.StartsWith(StreamPrefixes.ProcessManagerPrefix, StringComparison.Ordinal))
+        if (IsProcessManager(stream))
+            return new(StreamInspectionOutcome.ProcessManagerUnsupported, []);
+
+        var upper = upperVersion ?? await reader.ReadHeadVersionAsync(stream, ct);
+        if (upper == 0) return new(StreamInspectionOutcome.Empty, []);
+
+        var selected = upper;
+        var missing = false;
+        if (!string.IsNullOrEmpty(requestedVersion))
         {
-            return new StreamInspectionResult(StreamInspectionOutcome.ProcessManagerUnsupported, []);
+            if (int.TryParse(requestedVersion, NumberStyles.None, CultureInfo.InvariantCulture, out var target)
+                && target >= 1 && target <= upper)
+                selected = target;
+            else
+                missing = true;
         }
 
-        var envelopes = await _eventStore.ReadStreamAsync(streamId, fromVersion: 0, ct);
-        if (envelopes.Count == 0)
-        {
-            return new StreamInspectionResult(StreamInspectionOutcome.Empty, []);
-        }
+        const int size = StreamInspectionResult.PageSize;
+        var first = selected - (selected - 1) % size;
+        var range = new StreamVersionRange(first, first + Math.Min(size - 1, upper - first));
+        var headers = await reader.ReadHeadersAsync(stream, range, ct);
+        if (headers.Count != range.Count || headers.Where((item, i) => item.StreamVersion != first + i).Any())
+            throw new InvalidOperationException("The captured stream page is incomplete.");
 
-        var events = new List<InspectedEvent>(envelopes.Count);
-        foreach (var envelope in envelopes)
-        {
-            ct.ThrowIfCancellationRequested();
-            events.Add(ToInspectedEvent(envelope));
-        }
+        return new(StreamInspectionOutcome.Found, headers, upper, selected, missing);
+    }
 
-        var result = new StreamInspectionResult(StreamInspectionOutcome.Found, events);
-        if (!streamId.Value.StartsWith("order:", StringComparison.Ordinal)) return result;
+    public async Task<string> ReadPayloadAsync(string streamId, int version, CancellationToken ct)
+    {
+        var stream = ParseAggregate(streamId);
+        var rows = await reader.ReadRangeAsync(stream, new(version, version), ct);
+        if (rows.Count != 1 || rows[0].StreamId != stream || rows[0].StreamVersion != version)
+            throw new InvalidOperationException("The selected event is unavailable.");
 
-        // An operator must still be able to inspect a stream that cannot yield valid order states.
-        if (envelopes[0].Payload is not OrderDrafted draft || envelopes[0].StreamId != streamId)
-            return result with { HistoryNotice = "The first event does not identify a valid order draft." };
+        // The interpreted document uses the current schema. The Audit view
+        // remains the place to inspect the original stored bytes.
+        var payload = rows[0].Payload;
+        return JsonSerializer.Serialize(payload, payload.GetType(), jsonOptions);
+    }
+
+    public async Task<OrderChange?> ReadOrderChangeAsync(string streamId, int version, CancellationToken ct)
+    {
+        var stream = ParseAggregate(streamId);
+        if (!stream.Value.StartsWith("order:", StringComparison.Ordinal)
+            || version is < 1 or > OrderHistoryReader.MaxEvents) return null;
+
+        // Reconstruct only the prefix needed for this comparison. Later
+        // appends cannot enter the calculation. Never retain the full history
+        // in the component, even for an order within the comparison limit.
+        var rows = await reader.ReadRangeAsync(stream, new(1, version), ct);
+        if (rows.Count != version || rows[0].StreamId != stream || rows[0].Payload is not OrderDrafted draft)
+            return null;
         try
         {
-            var history = OrderHistoryReader.Reconstruct(envelopes[0].Metadata.Tenant, draft.OrderId,
-                new EventStreamWindow(envelopes, HasMore: false), ct);
-            return result with { OrderHistory = history };
-        }
-        catch (OrderHistoryTooLongException)
-        {
-            return result with { HistoryNotice = $"State comparison is limited to {OrderHistoryReader.MaxEvents} events." };
+            var history = OrderHistoryReader.Reconstruct(rows[0].Metadata.Tenant, draft.OrderId,
+                new EventStreamWindow(rows, HasMore: false), ct);
+            if (history is null) return null;
+            return new OrderChange(version == 1 ? null : history.Steps[^2], history.Steps[^1]);
         }
         catch (OrderHistoryIncompleteException)
         {
-            return result with { HistoryNotice = "The order state could not be reconstructed from this stream." };
+            return null;
         }
     }
 
-    private InspectedEvent ToInspectedEvent(EventEnvelope envelope)
-        => new(
-            StreamVersion: envelope.StreamVersion,
-            EventType: envelope.EventType,
-            EventVersion: envelope.EventVersion,
-            OccurredUtc: envelope.OccurredUtc,
-            GlobalPosition: envelope.GlobalPosition,
-            PayloadJson: JsonSerializer.Serialize(envelope.Payload, envelope.Payload.GetType(), _jsonOptions),
-            Metadata: envelope.Metadata);
+    private static StreamId ParseAggregate(string id)
+    {
+        var stream = StreamId.Parse(id);
+        if (IsProcessManager(stream)) throw new ArgumentException("Expected an aggregate stream.", nameof(id));
+        return stream;
+    }
+
+    private static bool IsProcessManager(StreamId stream)
+        => stream.Value.StartsWith(StreamPrefixes.ProcessManagerPrefix, StringComparison.Ordinal);
 }

@@ -2,7 +2,6 @@ using EventSourcingCqrs.Infrastructure.ReadModels.Postgres;
 using System.Text.Json;
 using EventSourcingCqrs.Application;
 using EventSourcingCqrs.Domain.Abstractions;
-using EventSourcingCqrs.Domain.Sales;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 using EventSourcingCqrs.Infrastructure.Migrations.Postgres;
 using EventSourcingCqrs.Infrastructure.Versioning;
@@ -70,7 +69,7 @@ public sealed class CdcDatabaseFixture : IAsyncLifetime
         // resolves to NullLogger since only Logging.Abstractions is on the pin.
         var services = new ServiceCollection();
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-        services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
+        services.AddSalesEventSchema();
         services.AddPostgresEventStore(options => options.ConnectionString = eventStoreConnectionString);
         services.AddPostgresSnapshotStore(eventStoreConnectionString);
         services.AddPostgresIdempotencyStore(eventStoreConnectionString);

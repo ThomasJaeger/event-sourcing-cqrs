@@ -62,11 +62,12 @@ public class InvestigationLinkConcurrencyTests : BunitContext
         cut.WaitForAssertion(() => cut.Find("[role='status']").TextContent.Should().Contain(Second));
     }
 
-    private sealed class DelayedInspector : IStreamInspector
+    private sealed class DelayedInspector : InspectorTestDouble
     {
         public List<string> Calls { get; } = [];
         public TaskCompletionSource<StreamInspectionResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task<StreamInspectionResult> InspectStreamAsync(string id, CancellationToken ct)
+        public override Task<StreamInspectionResult> InspectStreamAsync(
+            string id, string? requestedVersion, int? upperVersion, CancellationToken ct)
         {
             Calls.Add(id);
             return Calls.Count == 1 ? Completion.Task : Task.FromResult(new StreamInspectionResult(StreamInspectionOutcome.Empty, []));

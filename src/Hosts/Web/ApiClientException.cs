@@ -4,7 +4,7 @@ namespace EventSourcingCqrs.Hosts.Web;
 /// Base type for all failure responses surfaced by ApiClient. Consumers
 /// catch a specific subtype to handle a specific failure category, or
 /// catch ApiClientException to handle any Api-side failure uniformly.
-/// The five subtypes map to the Api host's middleware arms (400, 403, 422,
+/// The subtypes map to the Api host's middleware arms (400, 403, 422,
 /// 409) plus a catch-all for 500, 404 (the rare race where the aggregate
 /// vanished between query and dispatch), and any unrecognized response.
 /// </summary>
@@ -35,16 +35,16 @@ public sealed class ApiValidationException : ApiClientException
     public string? Code { get; }
 }
 
-public sealed class ApiBusinessRuleException : ApiClientException
+// Both failures carry an actionable message for the form. The distinct
+// subtypes preserve the wire category for callers that need it.
+public abstract class ApiCommandRejectedException(string code, string message) : ApiClientException(message)
 {
-    public string Code { get; }
-
-    public ApiBusinessRuleException(string code, string message)
-        : base(message)
-    {
-        Code = code;
-    }
+    public string Code { get; } = code;
 }
+
+public sealed class ApiBusinessRuleException(string code, string message) : ApiCommandRejectedException(code, message);
+
+public sealed class ApiIdempotencyException(string code, string message) : ApiCommandRejectedException(code, message);
 
 public sealed class ApiConcurrencyException : ApiClientException
 {

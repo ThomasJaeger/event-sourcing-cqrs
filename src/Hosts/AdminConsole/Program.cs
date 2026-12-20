@@ -4,11 +4,6 @@ using EventSourcingCqrs.Application.Queries.Sales;
 using EventSourcingCqrs.Hosts.AdminConsole.Audit;
 using EventSourcingCqrs.Application.Context;
 using EventSourcingCqrs.Domain.Abstractions;
-using EventSourcingCqrs.Domain.Access;
-using EventSourcingCqrs.Domain.Billing;
-using EventSourcingCqrs.Domain.Fulfillment;
-using EventSourcingCqrs.Domain.Sales;
-using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Domain.Sales.ReadModels;
 using EventSourcingCqrs.Hosts.AdminConsole;
 using EventSourcingCqrs.Hosts.AdminConsole.Authorization;
@@ -115,6 +110,7 @@ switch (eventStoreProvider)
             eventStoreProvider, eventStoreConnectionString);
         builder.Services.AddKurrentEventStore(opts => opts.ConnectionString = eventStoreConnectionString);
         builder.Services.AddKurrentEventStoreHeadPosition();
+        builder.Services.AddPostgresScheduleHealth(readModelConnectionString);
         // KurrentDB carries no cross-stream correlation-id index, so the Correlation-ID Tracer is
         // unavailable and the /correlations page renders a notice instead of the trace surface. The
         // reader is the defense-in-depth throwing one, registered so the port resolves and the tracer
@@ -143,6 +139,7 @@ switch (eventStoreProvider)
             }
         });
         builder.Services.AddDynamoDbEventStoreHeadPosition();
+        builder.Services.AddPostgresScheduleHealth(readModelConnectionString);
         // DynamoDB carries no cross-stream metadata index either. The table's only key is the stream
         // id and the log partition's only order is the global position, so finding every event with
         // one correlation id would scan the whole log. The Correlation-ID Tracer is unavailable for
@@ -161,11 +158,11 @@ switch (eventStoreProvider)
             + "would scan the whole log, so it needs a dedicated read path, which is deferred."));
         break;
     case EventStoreProvider.SqlServer:
-        // The AdminConsole has no SQL Server read side: its three ports are hand-rolled PostgreSQL. It
-        // refuses to compose rather than boot green on a lazy data source and fail at the first click.
+        // API order history can use SQL Server. The console also requires
+        // operational readers that the SQL Server host branch does not supply.
         throw new InvalidOperationException(
-            $"EVENT_STORE_PROVIDER is '{eventStoreProvider}'. The AdminConsole composes PostgreSQL-only "
-            + "read-side event-store ports and cannot serve another engine.");
+            $"EVENT_STORE_PROVIDER is '{eventStoreProvider}'. AdminConsole supports Postgres, Kurrent and DynamoDb. "
+            + "Use Workers --status to inspect SQL Server queues.");
     default:
         throw new InvalidOperationException(
             $"Unhandled event store provider: {eventStoreProvider}.");
@@ -181,19 +178,10 @@ builder.Services.AddSingleton<IOrderReplayLab, OrderReplayReader>();
 // checkpoint store comes from AddCurrentRolesReadModel above, and the head reader from the arm above.
 builder.Services.AddProjectionRoster();
 builder.Services.AddSingleton<ProjectionLagReader>();
+builder.Services.AddWorkerHealth(builder.Configuration["WorkerHealth:AlertAfterSeconds"]);
 
-// The Replay Tool's per-tenant rebuild (Phase 12, ADR 0041) and the Event Store Browser (Phase 12) both
-// read the event stream through the IEventStore the arm above composed. The four event-type providers
-// register host-side (the adapter idiom); the full four-context set is required because a tenant's
-// history can span every context and ReadAllForTenantAsync throws on any unregistered type. The tenant
-// accessor and the notification publisher are the throughput store's remaining dependencies.
-builder.Services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
-// The OrderDrafted version-1 lineage's upcaster, composed into the pipeline beside its event types
-// (Chapter 11: Upcasting).
-builder.Services.AddSingleton<IEventUpcaster, OrderDraftedV1ToV2>();
-builder.Services.AddSingleton<IEventTypeProvider, FulfillmentEventTypeProvider>();
-builder.Services.AddSingleton<IEventTypeProvider, BillingEventTypeProvider>();
-builder.Services.AddSingleton<IEventTypeProvider, AccessEventTypeProvider>();
+// Replay and inspection can cross every bounded context.
+builder.Services.AddAggregateEventSchema();
 builder.Services.AddSingleton<ICurrentTenantAccessor, AsyncLocalCurrentTenantAccessor>();
 builder.Services.TryAddSingleton<PostgresPgNotifyPublisher>();
 builder.Services.AddSingleton<IOrderThroughputStore, PostgresOrderThroughputStore>();

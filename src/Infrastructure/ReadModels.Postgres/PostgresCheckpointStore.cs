@@ -9,10 +9,10 @@ namespace EventSourcingCqrs.Infrastructure.ReadModels.Postgres;
 // one row in read_models.projection_checkpoints keyed by projection name.
 //
 // AdvanceAsync runs inside the caller's transaction so the checkpoint moves
-// atomically with the read-model write the handler just made. The UPSERT uses
-// GREATEST so the advance is idempotent: an at-least-once redelivery carrying
+// atomically with the read-model write the handler just made. The UPSERT only
+// writes on forward progress: an at-least-once redelivery carrying
 // an already-processed position leaves the stored position untouched.
-public sealed class PostgresCheckpointStore : ICheckpointStore
+public sealed class PostgresCheckpointStore : ICheckpointStore, IConsumerProgressReader
 {
     private readonly IReadModelConnectionFactory _factory;
 
@@ -83,34 +83,54 @@ public sealed class PostgresCheckpointStore : ICheckpointStore
         var npgsqlTransaction = (NpgsqlTransaction)transaction;
         await using var cmd = npgsqlTransaction.Connection!.CreateCommand();
         cmd.Transaction = npgsqlTransaction;
-        cmd.CommandText =
-            "INSERT INTO read_models.projection_checkpoints AS pc " +
-            "(projection_name, position) " +
-            "VALUES (@projection_name, @position) " +
-            "ON CONFLICT (projection_name) DO UPDATE " +
-            "SET position = GREATEST(pc.position, EXCLUDED.position)";
-        cmd.Parameters.AddWithValue("projection_name", NpgsqlDbType.Text, projectionName);
+        await AdvanceAsync(cmd, projectionName, position, delivered: true, ct);
+    }
+
+    public Task AdvanceAsync(string projectionName, long position, CancellationToken ct)
+        => AdvanceStandaloneAsync(projectionName, position, delivered: true, ct);
+
+    public Task AdvanceFilteredAsync(string name, long position, CancellationToken ct)
+        => AdvanceStandaloneAsync(name, position, delivered: false, ct);
+
+    private async Task AdvanceStandaloneAsync(string name, long position, bool delivered, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        await using var connection = await _factory.OpenConnectionAsync(ct);
+        await using var cmd = connection.CreateCommand();
+        await AdvanceAsync(cmd, name, position, delivered, ct);
+    }
+
+    private static async Task AdvanceAsync(NpgsqlCommand cmd, string name, long position, bool delivered,
+        CancellationToken ct)
+    {
+        cmd.CommandText = """
+            INSERT INTO read_models.projection_checkpoints AS pc
+                (projection_name, position, last_success_utc)
+            VALUES (@name, @position, CASE WHEN @delivered AND @position > 0 THEN clock_timestamp() END)
+            ON CONFLICT (projection_name) DO UPDATE
+                SET position = EXCLUDED.position,
+                    last_success_utc = COALESCE(EXCLUDED.last_success_utc, pc.last_success_utc)
+            WHERE EXCLUDED.position > pc.position
+            """;
+        cmd.Parameters.AddWithValue("name", NpgsqlDbType.Text, name);
         cmd.Parameters.AddWithValue("position", NpgsqlDbType.Bigint, position);
+        cmd.Parameters.AddWithValue("delivered", NpgsqlDbType.Boolean, delivered);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task AdvanceAsync(string projectionName, long position, CancellationToken ct)
+    public async Task<IReadOnlyList<ConsumerProgress>> ReadProgressAsync(CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrEmpty(projectionName);
-
-        // No caller transaction to join, so this opens its own connection for the same
-        // upsert-with-GREATEST the transactional overload runs. The advance is atomic on its own row;
-        // a dispatch writer that has already dispatched the event calls this to move its position.
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText =
-            "INSERT INTO read_models.projection_checkpoints AS pc " +
-            "(projection_name, position) " +
-            "VALUES (@projection_name, @position) " +
-            "ON CONFLICT (projection_name) DO UPDATE " +
-            "SET position = GREATEST(pc.position, EXCLUDED.position)";
-        cmd.Parameters.AddWithValue("projection_name", NpgsqlDbType.Text, projectionName);
-        cmd.Parameters.AddWithValue("position", NpgsqlDbType.Bigint, position);
-        await cmd.ExecuteNonQueryAsync(ct);
+        cmd.CommandText = """
+            SELECT projection_name, position, last_success_utc
+            FROM read_models.projection_checkpoints ORDER BY projection_name
+            """;
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var rows = new List<ConsumerProgress>();
+        while (await reader.ReadAsync(ct))
+            rows.Add(new ConsumerProgress(reader.GetString(0), reader.GetInt64(1),
+                reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+        return rows;
     }
 }

@@ -11,10 +11,11 @@
 <header class="page-heading lookup-heading">
     <div>
         <h1>Event stream</h1>
-        @if (result?.OrderHistory is { } order)
+        @if (result?.Outcome == StreamInspectionOutcome.Found && loadedId!.StartsWith("order:", StringComparison.Ordinal))
         {
             var tenant = result.Events[0].Metadata.Tenant;
-            <p class="description">Order <span class="mono">@(order.OrderId.ToString("N")[..8])</span> ·
+            var id = loadedId[(loadedId.LastIndexOf(':') + 1)..];
+            <p class="description">Order <span class="mono">@(id[..8])</span> ·
                 @(tenant == WellKnownTenants.Default ? "Default tenant" : $"Tenant {tenant.Value}")</p>
         }
         else
@@ -54,6 +55,7 @@
         @if (result?.Outcome == StreamInspectionOutcome.Found)
         {
             <div class="actions">
+                <button type="button" class="text-action" @onclick="() => OnSelectedAsync(loadedId)">Refresh to latest</button>
                 @if (Store is not { CanAudit: false })
                 {
                     <a href="@($"/audit?streamId={Uri.EscapeDataString(loadedId)}")">Open audit trail</a>
@@ -159,7 +161,7 @@ else if (result is not null)
         requestedVersion = version;
         try
         {
-            var response = await Inspector.InspectStreamAsync(loadedId, lifetime.Token);
+            var response = await Inspector.InspectStreamAsync(loadedId, version, upperVersion: null, lifetime.Token);
             if (!disposed) result = response;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }

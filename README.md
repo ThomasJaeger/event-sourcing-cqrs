@@ -3,8 +3,8 @@
 Companion code for the book *Event Sourcing & CQRS: A Comprehensive and Practical Guide to
 Deeper Insights in Your Software Solutions* by Thomas Jaeger.
 
-**[v1.2.0](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.2.0) is the current release.**
-[Download the source](https://github.com/ThomasJaeger/event-sourcing-cqrs/archive/refs/tags/v1.2.0.zip)
+**[v1.3.0](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.3.0) is the current release.**
+[Download the source](https://github.com/ThomasJaeger/event-sourcing-cqrs/archive/refs/tags/v1.3.0.zip)
 or follow the [setup instructions](#running-it). You can clone, run, and adapt this
 production-grade reference implementation for commercial services.
 
@@ -12,29 +12,28 @@ To follow the book against its original code, use the
 [v1.0.0 tag](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.0.0).
 Development continues on `main`.
 
-## What's new in v1.2.0
+## What's new in v1.3.0
 
-Why did a $29.97 order get cancelled when the payment was authorized? Follow the
-[five-minute PostgreSQL demo](docs/event-sourcing-demo-guide.md) from the order list
-to the failed inventory reservation and the voided payment authorization.
+- **Command retries.** Repeating an inventory adjustment with the same key and inputs
+  has one effect. Change the actor, command, target or quantity and the API returns
+  HTTP 409. The association survives a lost completion record.
+- **Event inspection.** Admin fetches up to eight headers per page. Earlier and Later stay
+  within the captured version as the stream grows. Choose **JSON** for the selected
+  payload or **Refresh to latest** to include new events. Orders can now compare
+  history on all four event stores, with a limit of 500 events per order.
+- **Worker health.** [Check the queues](#checking-worker-health) in Admin or from
+  the command line. See pending dispatch age, overdue commands, quarantines and the
+  last successful delivery. Quiet consumers can have old checkpoints without an alert.
+- **One aggregate schema.** API, Workers, Admin and the seeder use the same event
+  names and upcasters. The Chapter 18 demo shares the Sales registration. Historical
+  order drafts with a recorded channel keep that value on replay.
 
-- **Orders** now has status filters, ID search and an interactive history preview.
-  Compare the selected change with the previous step, then open the same tenant and
-  version in Admin if you have access.
-- **Operations** shows the change, metadata and interpreted JSON for an order event.
-  Switch between workflow milestones and every recorded event. Audit shows the
-  stored documents. Rebuilding a view requires a separate confirmation.
-- **Both applications** share responsive navigation, keyboard controls and locally
-  served styles. Order entry shows USD prices and the total before placement.
-  Cancelling an order now asks for a reason and confirmation.
+**This release needs database migrations.** Review [the upgrade steps](#upgrading-an-existing-deployment)
+before restarting writers. Earlier command receipts with unknown inputs require reconciliation.
 
-**Upgrading from v1.1.0 requires no new database migration.** See the
-[upgrade instructions](#upgrading-an-existing-deployment) for the optional Admin link
-and the steps for older deployments.
-
-[Release verification](#verifying-v120) ·
-[Production considerations](docs/production-readiness.md#architecture-priorities) ·
-[Previous release](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.1.0)
+[Release verification](#verifying-v130) ·
+[Architecture and tests](docs/production-readiness.md#architecture-priorities) ·
+[Previous release](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/tag/v1.2.0)
 
 ## Workspaces
 
@@ -194,8 +193,9 @@ Refresh starts again at the first page. KurrentDB and DynamoDB retain direct str
 ID discovery is unavailable on those providers.
 Its host-wide gate resolves the signed-in actor's current roles from the read-model database and
 requires console access. Workers must have projected the bootstrap administrator's role first.
-PostgreSQL supports all six tools. KurrentDB and DynamoDB report the limitations on
-tracing, audit and history comparison. SQL Server remains unsupported by this host.
+PostgreSQL supports all six tools. KurrentDB and DynamoDB support direct stream
+inspection and order-history comparison. Audit and correlation tracing require
+PostgreSQL. AdminConsole does not support SQL Server.
 See [ADR 0040](docs/adr/0040-adminconsole-host-authorization-posture.md) for the console access policy.
 
 The credentials in the compose file are dev-only defaults, stated as such in its own header.
@@ -252,18 +252,19 @@ Every host reads its configuration from the environment. There are no `appsettin
 
 | Key | Read by | Notes |
 | --- | --- | --- |
-| `EVENT_STORE_PROVIDER` | Api, Workers, AdminConsole | `Postgres`, `SqlServer`, `Kurrent`, or `DynamoDb`. Absent means `Postgres` |
-| `EVENT_STORE_CONNECTION_STRING` | Api, Workers, AdminConsole | Required unless the provider is `DynamoDb` |
-| `READ_MODEL_CONNECTION_STRING` | all four | Always PostgreSQL, whichever event store is selected |
+| `EVENT_STORE_PROVIDER` | Api, Workers, AdminConsole, Demo.Seeder | `Postgres` (default), `SqlServer`, `Kurrent` or `DynamoDb`. Admin excludes SQL Server. Demo.Seeder requires PostgreSQL. |
+| `EVENT_STORE_CONNECTION_STRING` | Api, Workers, AdminConsole, Demo.Seeder | Required unless the provider is `DynamoDb` |
+| `READ_MODEL_CONNECTION_STRING` | All four hosts and Demo.Seeder | Always PostgreSQL, whichever event store is selected |
 | `EVENT_STORE_DYNAMODB_SERVICE_URL` | Api, Workers, AdminConsole | DynamoDB only |
 | `EVENT_STORE_DYNAMODB_TABLE_NAME` | Api, Workers, AdminConsole | DynamoDB only |
 | `API_BASE_URL` | Web | Where the Api host is listening |
 | `ADMIN_CONSOLE_BASE_URL` | Web | Optional HTTPS base URL for version links to AdminConsole. No credentials, query or fragment. |
 | `FORWARDED_IDENTITY_SIGNING_SECRET` | Api, Web | Signs the identity the Web host forwards to Api |
 | `BootstrapAdministrator:AdministratorUserId` | Web, Workers, AdminConsole | The first administrator's user id |
+| `WorkerHealth:AlertAfterSeconds` | Workers, AdminConsole | Positive integer. Defaults to 60 seconds. Set `WorkerHealth__AlertAfterSeconds` in the environment. |
 | `OperatorAuthentication:PasswordHash` | Web, AdminConsole | Required salted Identity V3 password hash; generate with `--hash-operator-password` |
 
-A missing required key throws at startup with the key named. Nothing falls back silently.
+A missing required setting stops startup and names the setting to correct.
 
 ### Switching the event store
 
@@ -292,22 +293,30 @@ while the stream is unavailable. See [operating the system](docs/production-read
 
 ### Upgrading an existing deployment
 
-**From v1.1.0**, keep the existing database schemas and operator password hash.
-Deploy the v1.2.0 Api, Web and AdminConsole hosts together. To enable **Inspect in Admin**,
-set `ADMIN_CONSOLE_BASE_URL` on Web to the console's public HTTPS base URL.
-The link is optional. Verify it with an authorized account by selecting an order
-version and checking the tenant and version in Admin. Each host retains its own login.
+**From v1.2.0 or v1.1.0**, follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system).
+Drain in-flight workflows and stop older writers first. Back up the event store, command
+receipts and companion databases together. Keep the operator password hash and database
+settings. New requests must use new keys. A retry of an older receipt returns HTTP 409
+with `IDEMPOTENCY_UNVERIFIED`. Verify the original outcome before taking further action.
 
-**From v1.0.0**, apply the changes introduced in v1.1.0 as part of the upgrade.
-Follow the [upgrade checklist](docs/production-readiness.md#upgrading-a-running-system)
-to rehearse the upgrade and back up the event store and its companion data together.
-Stop all v1.0.0 Web, API, Workers, AdminConsole, and seeder processes. The old Web host
-permits passwordless login, and the old AdminConsole can rebuild a projection while
-live handlers are updating it. Configure `OperatorAuthentication__PasswordHash` for
-Web and AdminConsole as described in [Running it](#running-it).
+Start one v1.3.0 Workers instance to apply the following migrations. Check the worker
+status, a known order and the retry behavior before starting the remaining instances.
+Deploy API, Web, Workers, AdminConsole and any seeders at the same version.
 
-Start one v1.2.0 Workers instance first. It applies any pending migrations and begins
-processing work. Verify the migrations and read models before starting the remaining hosts.
+| Migration | Applies to | What changes |
+| --- | --- | --- |
+| [PostgreSQL 0031](migrations/0031_bind_command_intents.sql) | All providers | Binds each tenant and key to its first request and reserves keys from earlier receipts. |
+| [PostgreSQL 0032](migrations/0032_worker_health.sql) | All providers | Records queue arrival and the last successful consumer update. |
+| [SQL Server 0008](migrations/sqlserver/0008_bind_command_intents.sql) | SQL Server event stores | Binds requests using the exact UTF-8 bytes of each key. |
+| [SQL Server 0009](migrations/sqlserver/0009_worker_health.sql) | SQL Server event stores | Records queue arrival and indexes successful dispatch times. |
+
+For **Inspect in Admin**, set `ADMIN_CONSOLE_BASE_URL` on Web to the public HTTPS base
+URL of the console. Verify the tenant and version after following a link from Orders.
+Each host retains its own login.
+
+**From v1.0.0**, also configure `OperatorAuthentication__PasswordHash` as described in
+[Running it](#running-it). The old Web host permits passwordless login. Stop every old
+instance before upgrading. Workers applies the following earlier migrations first.
 
 | Migration | Applies to | What changes |
 | --- | --- | --- |
@@ -338,10 +347,27 @@ EVENT_STORE_CONNECTION_STRING=... dotnet run --project src/Infrastructure/EventS
 Its usage is `EventStore.Postgres.Cli migrate [--dry-run]`. The dry run reports what is pending
 and writes nothing.
 
+### Checking worker health
+
+Open **Projections** in Admin or run the following command with the Workers connection
+settings. The command reads the existing databases and exits without starting consumers,
+running migrations or provisioning a table. It supports all four event stores.
+
+```sh
+dotnet run --project src/Hosts/Workers --no-launch-profile -- --status
+```
+
+The JSON report distinguishes **Idle** from **Processing**. Either exits 0. Exit 2
+indicates a quarantine or work waiting at least 60 seconds. Change that threshold with
+`WorkerHealth__AlertAfterSeconds` on Workers and Admin. Exit 3 means the feed could
+not establish an age. A failed check exits 1 and a missing connection setting exits 78.
+See the [operator guide](docs/production-readiness.md#operating-the-system) for recovery.
+
 ### Seeding the demo scenarios
 
-The seeder uses the PostgreSQL event store. Run it against a disposable PostgreSQL deployment
-with the same connection settings as Workers. The scenarios give the read side something to show
+The seeder uses the PostgreSQL event store. It exits with code 78 if `EVENT_STORE_PROVIDER`
+selects another engine. Run it against a disposable PostgreSQL deployment with the same
+connection settings as Workers. The scenarios give the read side something to show
 without arranging each case through the UI. Workers must already be running, because that host
 is where projections advance and no scenario finishes without it.
 
@@ -369,9 +395,10 @@ stored documents.
 The [demo guide](docs/event-sourcing-demo-guide.md) connects these screens with correlation
 tracing, projection status, and the existing rebuild operation.
 
-The bounded history and audit readers currently support PostgreSQL. Other configured
-providers report their availability explicitly. The stream inspector can still show the
-change for a valid order using the events already loaded by direct stream lookup.
+The Orders workspace can compare up to 500 events on all four providers. On SQL Server,
+leave `ADMIN_CONSOLE_BASE_URL` unset and use `Workers --status` for queue health.
+For longer orders on a supported Admin provider, inspect individual versions under
+**Events**. Use PostgreSQL for the full audit and workflow walkthrough.
 
 ## Build and test
 
@@ -405,12 +432,13 @@ docker build -t "$ESRCQ_LOCALSTACK_IMAGE" docker/localstack
 The tests and Compose both honor this setting. Unset it to use the upstream image.
 Other test images and NuGet packages still need to be available.
 
-### Verifying v1.2.0
+### Verifying v1.3.0
 
-The [release verification report](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.2.0/verification-v1.2.0.json)
+The [release verification report](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.3.0/verification-v1.3.0.json)
 identifies the commit, test totals by assembly, environments and additional checks.
-To reproduce the suite, start with a clean copy of the v1.2.0 source. Prepare
-Docker and the LocalStack image as described above, then run these commands.
+To reproduce the suite, start with a clean copy of the v1.3.0 source and an empty
+`TestResults` directory. Prepare Docker and the LocalStack image as described above,
+then run these commands.
 
 ```sh
 dotnet restore EventSourcingCqrs.slnx
@@ -418,10 +446,14 @@ dotnet build EventSourcingCqrs.slnx -c Release --no-restore
 dotnet test EventSourcingCqrs.slnx -c Release --no-build --logger trx --results-directory TestResults
 ```
 
-Check each result file for failed or skipped tests. The event-store contract cases
-run inside the infrastructure suite against PostgreSQL, SQL Server, KurrentDB and
-DynamoDB on LocalStack. For the interactive checks, use a disposable PostgreSQL
-database and the [demo walkthrough](docs/event-sourcing-demo-guide.md).
+For a comparison by test method, download the [test inventory](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.3.0/test-results-v1.3.0.csv)
+and [verification script](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.3.0/verify-tests-v1.3.0.py)
+to the same directory. Run `python3 verify-tests-v1.3.0.py TestResults` against a fresh
+results folder. The script checks case counts and outcomes by assembly, class and method.
+
+The event-store contract cases run inside the infrastructure suite against PostgreSQL,
+SQL Server, KurrentDB and DynamoDB on LocalStack. For the interactive checks, use
+a disposable PostgreSQL database and the [demo walkthrough](docs/event-sourcing-demo-guide.md).
 
 ### Styling the workspaces
 
@@ -448,9 +480,15 @@ its own PostgreSQL on `127.0.0.1:5433` so it runs alongside the main one. See
 
 ## How to extend it
 
-**A new event store.** Implement `IEventStore` in a new project under `src/Infrastructure/`,
-keep it self-contained per ADR 0004, and make it pass `tests/EventStore.ContractTests`. That
-suite is the definition of done for an adapter; the four shipped adapters pass the same facts.
+**A new event store.** Implement `IEventStore` and `IEventStreamPageReader` under
+`src/Infrastructure/`. Keep the adapter self-contained per ADR 0004 and run
+`tests/EventStore.ContractTests`. Register dispatch and schedule health readers for
+its queue or native feed. A custom `IIdempotencyStore` must bind concurrent claims atomically.
+
+**A new event type.** Register its bounded context and upcasters in
+[AggregateEventSchema](src/Application/AggregateEventSchema.cs). Add a historical fixture to
+[the host parity tests](tests/IntegrationTests/Parity/AggregateEventSchemaTests.cs).
+Keep process-manager events in their own registry.
 
 **A new projection.** Implement `IProjection`, register it, and give it its own checkpoint.
 Projections are pull-based, idempotent, and never call back into the write side.

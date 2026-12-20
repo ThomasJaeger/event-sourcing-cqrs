@@ -47,6 +47,11 @@ public sealed class DurableIdempotencyRegressionTests
         Func<Task> send = () => behavior.HandleAsync(command, () => handler.HandleAsync(command, default), default);
         await send.Should().ThrowAsync<IOException>();
         cache.FailRecord = false;
+        // Simulate a missing claim as well. The receipt in the event itself
+        // still distinguishes the changed input from a recoverable retry.
+        var changed = command with { QuantityDelta = 9 };
+        Func<Task> conflict = () => behavior.HandleAsync(changed, () => handler.HandleAsync(changed, default), default);
+        (await conflict.Should().ThrowAsync<IdempotencyConflictException>()).Which.Unverified.Should().BeFalse();
         await send();
         await send(); // even a permanently empty cache is safe
         f.Accessor.Current = null;
@@ -73,6 +78,10 @@ public sealed class DurableIdempotencyRegressionTests
     private sealed class MissingReceiptCache : IIdempotencyStore
     {
         public bool FailRecord { get; set; }
+        public async Task<CommandClaim> ClaimAsync(
+            TenantId tenant, string key, string fingerprint, CancellationToken ct)
+            => new(fingerprint, await ExistsAsync(tenant, key, ct));
+
         public Task<bool> ExistsAsync(TenantId tenant, string key, CancellationToken ct) => Task.FromResult(false);
         public Task<bool> TryRecordAsync(TenantId tenant, string key, string commandType, CancellationToken ct)
             => FailRecord ? throw new IOException("Receipt cache unavailable after event commit") : Task.FromResult(false);

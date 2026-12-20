@@ -3,13 +3,6 @@ using NpgsqlTypes;
 
 namespace EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 
-// Hand-rolled PostgreSQL implementation of IIdempotencyStore (ADR 0016).
-// ExistsAsync is the eager check. TryRecordAsync inserts with ON CONFLICT DO
-// NOTHING and reads the rows-affected count as the lazy fallback, so a
-// race-lost insert reports false without raising and catching a
-// unique-violation. Lives here with the other Postgres adapters because it
-// consumes the same INpgsqlConnectionFactory; the table sits in the event_store
-// schema alongside events and outbox.
 public sealed class PostgresIdempotencyStore : IIdempotencyStore
 {
     private readonly INpgsqlConnectionFactory _factory;
@@ -18,6 +11,38 @@ public sealed class PostgresIdempotencyStore : IIdempotencyStore
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
+    }
+
+    public async Task<CommandClaim> ClaimAsync(
+        TenantId tenant, string idempotencyKey, string fingerprint, CancellationToken ct)
+    {
+        IdempotencyKeys.RequireValid(idempotencyKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
+        await using var connection = await _factory.OpenConnectionAsync(ct);
+        await using var cmd = connection.CreateCommand();
+        // The second statement gets a fresh READ COMMITTED snapshot after
+        // waiting for the winning insert. A single CTE could miss that row.
+        cmd.CommandText = """
+            INSERT INTO event_store.command_intents (tenant_id, idempotency_key, request_fingerprint)
+            SELECT @tenant, @key, CASE WHEN EXISTS (
+                SELECT 1 FROM event_store.command_idempotency
+                WHERE tenant_id = @tenant AND idempotency_key = @key)
+                THEN NULL ELSE @fingerprint END
+            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
+
+            SELECT i.request_fingerprint, c.tenant_id IS NOT NULL
+            FROM event_store.command_intents i
+            LEFT JOIN event_store.command_idempotency c
+              ON c.tenant_id = i.tenant_id AND c.idempotency_key = i.idempotency_key
+            WHERE i.tenant_id = @tenant AND i.idempotency_key = @key
+            """;
+        cmd.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, tenant.Value);
+        cmd.Parameters.AddWithValue("key", NpgsqlDbType.Text, idempotencyKey);
+        cmd.Parameters.AddWithValue("fingerprint", NpgsqlDbType.Text, fingerprint);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidOperationException("The command binding disappeared during dispatch.");
+        return new CommandClaim(reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1));
     }
 
     public async Task<bool> ExistsAsync(TenantId tenant, string idempotencyKey, CancellationToken ct)

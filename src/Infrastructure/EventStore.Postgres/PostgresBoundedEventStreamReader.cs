@@ -28,7 +28,7 @@ public sealed class PostgresBoundedEventStreamReader : IBoundedEventStreamReader
     {
         ArgumentNullException.ThrowIfNull(streamId);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEvents, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxEvents, 500);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxEvents, StreamVersionRange.MaxCount);
         ct.ThrowIfCancellationRequested();
 
         await using var connection = await _factory.OpenConnectionAsync(ct);

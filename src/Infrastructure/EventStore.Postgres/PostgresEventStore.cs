@@ -17,7 +17,7 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 // structural shape in its own project with its own engine-specific
 // particulars (errors 2627 and 2601 for unique violations, VARCHAR(MAX)
 // under a UTF-8 collation for JSON, filtered indexes).
-public sealed class PostgresEventStore : IEventStore
+public sealed class PostgresEventStore : IEventStore, IEventStreamPageReader
 {
     // pg_advisory_xact_lock(bigint) key serializing global_position assignment against
     // commit. IDENTITY hands out a position mid-transaction, so without this two appends
@@ -54,14 +54,19 @@ public sealed class PostgresEventStore : IEventStore
     }
 
     public async Task<bool> HasCommittedCommandAsync(StreamId streamId, string key, CancellationToken ct)
+        => await ReadCommandReceiptAsync(streamId, key, ct) is not null;
+
+    public async Task<EventMetadata?> ReadCommandReceiptAsync(StreamId streamId, string key, CancellationToken ct)
     {
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT EXISTS (SELECT 1 FROM event_store.events " +
-            "WHERE stream_id = @stream AND metadata->>'idempotency_key' = @key)";
+        command.CommandText = "SELECT metadata::text FROM event_store.events " +
+            "WHERE stream_id = @stream AND metadata->>'idempotency_key' = @key ORDER BY stream_version LIMIT 1";
         command.Parameters.AddWithValue("stream", streamId.Value);
         command.Parameters.AddWithValue("key", key);
-        return (bool)(await command.ExecuteScalarAsync(ct))!;
+        return await command.ExecuteScalarAsync(ct) is string metadata
+            ? EventMetadataReader.Read(metadata, _jsonOptions)
+            : null;
     }
 
     public async Task AppendAsync(
@@ -148,10 +153,53 @@ public sealed class PostgresEventStore : IEventStore
         }
     }
 
-    public async Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(
+    public async Task<int> ReadHeadVersionAsync(StreamId stream, CancellationToken ct)
+    {
+        await using var connection = await _factory.OpenConnectionAsync(ct);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COALESCE(MAX(stream_version), 0) FROM event_store.events WHERE stream_id = @stream";
+        AddText(cmd, "stream", stream.Value);
+        return (int)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    public async Task<IReadOnlyList<EventHeader>> ReadHeadersAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+    {
+        await using var connection = await _factory.OpenConnectionAsync(ct);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT stream_version, event_type, metadata, global_position, occurred_utc
+            FROM event_store.events
+            WHERE stream_id = @stream AND stream_version BETWEEN @first AND @last
+            ORDER BY stream_version
+            """;
+        AddText(cmd, "stream", stream.Value);
+        AddInteger(cmd, "first", range.First);
+        AddInteger(cmd, "last", range.Last);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var headers = new List<EventHeader>(range.Count);
+        while (await reader.ReadAsync(ct))
+        {
+            var type = reader.GetString(1);
+            headers.Add(new EventHeader(reader.GetInt32(0), type, _pipeline.CurrentVersionFor(type),
+                DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc), reader.GetInt64(3),
+                EventMetadataReader.Read(reader.GetString(2), _jsonOptions)));
+        }
+        return headers;
+    }
+
+    public Task<IReadOnlyList<EventEnvelope>> ReadRangeAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+        => ReadVersionsAsync(stream, range.First - 1, range.Last, ct);
+
+    public Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(
         StreamId streamId,
         int fromVersion = 0,
         CancellationToken ct = default)
+        => ReadVersionsAsync(streamId, fromVersion, int.MaxValue, ct);
+
+    private async Task<IReadOnlyList<EventEnvelope>> ReadVersionsAsync(
+        StreamId streamId, int fromVersion, int throughVersion, CancellationToken ct)
     {
         await using var connection = await _factory.OpenConnectionAsync(ct);
         await using var cmd = connection.CreateCommand();
@@ -159,10 +207,11 @@ public sealed class PostgresEventStore : IEventStore
             "SELECT global_position, stream_version, event_id, event_type, event_version, " +
             "payload, metadata, occurred_utc " +
             "FROM event_store.events " +
-            "WHERE stream_id = @stream_id AND stream_version > @from_version " +
+            "WHERE stream_id = @stream_id AND stream_version > @from_version AND stream_version <= @through_version " +
             "ORDER BY stream_version";
         AddText(cmd, "stream_id", streamId.Value);
         AddInteger(cmd, "from_version", fromVersion);
+        AddInteger(cmd, "through_version", throughVersion);
 
         var envelopes = new List<EventEnvelope>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);

@@ -26,7 +26,7 @@
     <h2 id="investigation-heading">Investigate</h2>
     <div class="task-grid mt-3">
         <a href="/streams"><h3>Event streams</h3><p>Select a version to see the change, its metadata and the interpreted payload.</p></a>
-        <a href="/order-history"><h3>Compare order history</h3><p>@(Store is { CanCompare: false } ? "Comparison requires PostgreSQL. Inspect a single stream under Events." : "Reconstruct two versions side by side without changing the order.")</p></a>
+        <a href="/order-history"><h3>Compare order history</h3><p>@(Store is { CanCompare: false } ? "Comparison is unavailable. Inspect a single stream under Events." : "Reconstruct two versions side by side without changing the order.")</p></a>
         <a href="/correlations">
             <h3>@(Availability.IsAvailable ? "Workflow trace" : "Check trace availability")</h3>
             <p>@(Availability.IsAvailable ? "Follow one correlation across orders, payments and fulfillment." : Availability.UnavailableReason)</p>

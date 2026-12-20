@@ -1,11 +1,6 @@
 using EventSourcingCqrs.Application.Authorization;
 using EventSourcingCqrs.Application;
 using EventSourcingCqrs.Domain.Abstractions;
-using EventSourcingCqrs.Domain.Access;
-using EventSourcingCqrs.Domain.Billing;
-using EventSourcingCqrs.Domain.Fulfillment;
-using EventSourcingCqrs.Domain.Sales;
-using EventSourcingCqrs.Domain.Sales.Events;
 using EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 using EventSourcingCqrs.Infrastructure.EventStore.Kurrent;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
@@ -45,13 +40,8 @@ public static class WorkersHostFactory
         string? dynamoDbTableName = null)
     {
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddSingleton<IEventTypeProvider, SalesEventTypeProvider>();
-        // The OrderDrafted version-1 lineage's upcaster, composed into the pipeline beside its event
-        // types (Chapter 11: Upcasting).
-        builder.Services.AddSingleton<IEventUpcaster, OrderDraftedV1ToV2>();
-        builder.Services.AddSingleton<IEventTypeProvider, FulfillmentEventTypeProvider>();
-        builder.Services.AddSingleton<IEventTypeProvider, BillingEventTypeProvider>();
-        builder.Services.AddSingleton<IEventTypeProvider, AccessEventTypeProvider>();
+        builder.Services.AddAggregateEventSchema();
+        builder.Services.AddWorkerHealth(builder.Configuration["WorkerHealth:AlertAfterSeconds"]);
         // Process-manager event types resolve through the separate PM registry
         // (ADR 0013); the event-store registration walks every IProcessManagerEventTypeProvider.
         builder.Services.AddSingleton<IProcessManagerEventTypeProvider, OrderFulfillmentEventTypeProvider>();

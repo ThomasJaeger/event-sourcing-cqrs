@@ -34,6 +34,13 @@ public class DynamoDbEventStoreHeadReaderTests : IClassFixture<LocalStackFixture
     public DynamoDbEventStoreHeadReaderTests(LocalStackFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public async Task Subscription_health_finds_the_first_eligible_record_and_ignores_process_manager_tails()
+    {
+        await using var backend = await DynamoDbContractBackend.CreateAsync(_fixture);
+        await SubscriptionHealthContract.VerifyAsync(backend.Store, backend.Health);
+    }
+
+    [Fact]
     public async Task An_empty_store_reports_head_position_zero()
     {
         await using var backend = await DynamoDbContractBackend.CreateAsync(_fixture);

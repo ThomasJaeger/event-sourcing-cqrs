@@ -25,6 +25,23 @@ public class DelayQueueProcessorTests : IClassFixture<PostgresFixture>
     }
 
     [Fact]
+    public async Task Schedule_health_counts_only_active_overdue_commands()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        var now = DateTimeOffset.UtcNow;
+        await using var dataSource = NpgsqlDataSource.Create(connStr);
+        await SeedDueRowAsync(dataSource, fireAt: now.AddHours(-1), cancelledAt: now.UtcDateTime);
+        await SeedDueRowAsync(dataSource, fireAt: now.AddHours(-1), dispatchedAt: now.UtcDateTime);
+        await SeedDueRowAsync(dataSource, fireAt: now.AddHours(1));
+        await SeedDueRowAsync(dataSource, fireAt: now.AddMinutes(-5));
+        var reader = new PostgresScheduleHealthReader(new NpgsqlConnectionFactory(dataSource));
+        var due = await reader.ReadScheduleAsync(default);
+        due.Overdue.Should().Be(1);
+        due.OldestDueUtc.Should().BeCloseTo(now.AddMinutes(-5), TimeSpan.FromMilliseconds(1));
+        due.Quarantined.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Dispatches_due_row_and_marks_dispatched()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();
@@ -132,6 +149,8 @@ public class DelayQueueProcessorTests : IClassFixture<PostgresFixture>
         quarantined.AttemptCount.Should().Be(3);
         quarantined.FinalError.Should().Contain("boom");
         quarantined.QuarantinedAt.Should().Be(BaseTime.UtcDateTime);
+        var reader = new PostgresScheduleHealthReader(new NpgsqlConnectionFactory(dataSource));
+        (await reader.ReadScheduleAsync(default)).Should().Be(new ScheduleHealth(0, null, 1));
     }
 
     [Fact]

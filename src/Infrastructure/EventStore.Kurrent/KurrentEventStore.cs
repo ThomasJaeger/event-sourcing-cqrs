@@ -16,7 +16,7 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.Kurrent;
 // expectedVersion maps to a StreamState and a WrongExpectedVersionException translates to the
 // contract's ConcurrencyException. There is no outbox: KurrentDB feeds projections through native
 // catch-up subscriptions, so an append writes one event to one stream and nothing else (ADR 0047).
-public sealed class KurrentEventStore : IEventStore
+public sealed class KurrentEventStore : IEventStore, IEventStreamPageReader
 {
     // Excludes KurrentDB system streams (the '$' sigil) and PM streams (ADR 0013) from the $all
     // feed server-side, the engine's counterpart to the relational "stream_id NOT LIKE 'pm-%'"
@@ -74,13 +74,36 @@ public sealed class KurrentEventStore : IEventStore
         }
     }
 
-    public async Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(
+    public async Task<int> ReadHeadVersionAsync(StreamId stream, CancellationToken ct)
+    {
+        var read = _client.ReadStreamAsync(
+            Direction.Backwards, stream.Value, StreamPosition.End, maxCount: 1, cancellationToken: ct);
+        if (await read.ReadState.ConfigureAwait(false) == ReadState.StreamNotFound) return 0;
+        await foreach (var resolved in read.WithCancellation(ct).ConfigureAwait(false))
+            return checked((int)(resolved.Event.EventNumber.ToUInt64() + 1));
+        return 0;
+    }
+
+    public Task<IReadOnlyList<EventHeader>> ReadHeadersAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+        => ReadVersionsAsync(stream, range.First - 1, range.Count,
+            resolved => KurrentEventHydration.ToHeader(resolved, _pipeline, _jsonOptions), ct);
+
+    public Task<IReadOnlyList<EventEnvelope>> ReadRangeAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+        => ReadVersionsAsync(stream, range.First - 1, range.Count, resolved => HydrateEvent(resolved, stream), ct);
+
+    public Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(
         StreamId streamId,
         int fromVersion = 0,
         CancellationToken ct = default)
+        => ReadVersionsAsync(streamId, fromVersion, long.MaxValue, resolved => HydrateEvent(resolved, streamId), ct);
+
+    private async Task<IReadOnlyList<T>> ReadVersionsAsync<T>(
+        StreamId streamId, int fromVersion, long count, Func<ResolvedEvent, T> project, CancellationToken ct)
     {
-        var read = _client.ReadStreamAsync(
-            Direction.Forwards, streamId.Value, StreamRevisionFrom(fromVersion), cancellationToken: ct);
+        var read = _client.ReadStreamAsync(Direction.Forwards, streamId.Value,
+            StreamRevisionFrom(fromVersion), maxCount: count, cancellationToken: ct);
 
         // Reading a stream that never existed is a normal, empty answer, not an error, so it is
         // driven off the read state rather than a caught exception.
@@ -89,10 +112,10 @@ public sealed class KurrentEventStore : IEventStore
             return [];
         }
 
-        var envelopes = new List<EventEnvelope>();
+        var envelopes = new List<T>();
         await foreach (var resolved in read.WithCancellation(ct).ConfigureAwait(false))
         {
-            envelopes.Add(HydrateEvent(resolved, streamId));
+            envelopes.Add(project(resolved));
         }
         return envelopes;
     }

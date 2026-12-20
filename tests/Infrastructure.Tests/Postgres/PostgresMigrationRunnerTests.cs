@@ -1,3 +1,4 @@
+using EventSourcingCqrs.Domain.Abstractions;
 using EventSourcingCqrs.Infrastructure.EventStore.Postgres;
 using EventSourcingCqrs.Infrastructure.Migrations.Postgres;
 using EventSourcingCqrs.TestInfrastructure;
@@ -14,6 +15,28 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
     public PostgresMigrationRunnerTests(PostgresFixture fixture)
     {
         _fixture = fixture;
+    }
+
+    [Fact]
+    public async Task Existing_receipts_are_preserved_and_cannot_be_rebound_to_arbitrary_inputs()
+    {
+        var connectionString = await _fixture.CreateDatabaseAsync();
+        var options = new MigrationRunnerOptions { ConnectionString = connectionString };
+        var baseline = new MigrationRunner(typeof(PostgresMigrationRunnerTests).Assembly, "Tests.Upgrade.Postgres.");
+        await baseline.RunPendingAsync(options, default);
+        var tenant = WellKnownTenants.Default;
+        await ExecuteAsync(connectionString, """
+            INSERT INTO event_store.command_idempotency (tenant_id, idempotency_key, command_type)
+            VALUES (@tenant, 'Order-123', 'PlaceOrder')
+            """, cmd => cmd.Parameters.AddWithValue("tenant", tenant.Value));
+        var runner = new MigrationRunner(EventStorePostgresMigrations.Assembly, EventStorePostgresMigrations.ResourcePrefix);
+        await runner.RunPendingAsync(options, default);
+
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        var store = new PostgresIdempotencyStore(new NpgsqlConnectionFactory(source));
+        (await store.ClaimAsync(tenant, "Order-123", "new", default)).Should().Be(new CommandClaim(null, true));
+        await ExecuteAsync(connectionString, "DELETE FROM event_store.command_idempotency", _ => { });
+        (await store.ClaimAsync(tenant, "Order-123", "new", default)).Should().Be(new CommandClaim(null, false));
     }
 
     [Fact]
@@ -80,6 +103,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             "pk_outbox_quarantine",
             "pk_schema_migrations",
             "pk_command_idempotency",
+            "pk_command_intents",
             "pk_delayed_commands",
             "pk_delayed_commands_quarantine",
             "pk_snapshots",
@@ -93,6 +117,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             "ix_events_tenant_id",
             "ix_outbox_pending",
             "ix_outbox_correlation",
+            "ix_outbox_last_sent",
             "ix_command_idempotency_processed_utc",
             "ix_delayed_commands_due",
             "ix_delayed_commands_by_stream",
@@ -106,7 +131,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         pendingDef.Should().Contain("sent_utc IS NULL");
 
         var rows = await ReadSchemaMigrationsAsync(connStr);
-        rows.Should().HaveCount(30);
+        rows.Should().HaveCount(32);
         rows[0].Version.Should().Be(1);
         rows[0].Name.Should().Be("initial_event_store");
         rows[0].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
@@ -197,6 +222,12 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         rows[29].Version.Should().Be(30);
         rows[29].Name.Should().Be("widen_customer_lifetime_value");
         rows[29].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
+        rows[30].Version.Should().Be(31);
+        rows[30].Name.Should().Be("bind_command_intents");
+        rows[30].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
+        rows[31].Version.Should().Be(32);
+        rows[31].Name.Should().Be("worker_health");
+        rows[31].Checksum.Should().MatchRegex("^[0-9a-f]{64}$");
 
         log.Should().Contain("Applying 0001 initial_event_store.");
         log.Should().Contain("Applying 0002 add_outbox_global_position.");
@@ -228,7 +259,9 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         log.Should().Contain("Applying 0028 tenant_scoped_order_id_to_payment_id_key.");
         log.Should().Contain("Applying 0029 create_inventory_sku_registry.");
         log.Should().Contain("Applying 0030 widen_customer_lifetime_value.");
-        log.Should().Contain("Applied 30 migration(s).");
+        log.Should().Contain("Applying 0031 bind_command_intents.");
+        log.Should().Contain("Applying 0032 worker_health.");
+        log.Should().Contain("Applied 32 migration(s).");
     }
 
     [Fact]
@@ -248,7 +281,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             new MigrationRunnerOptions { ConnectionString = connStr, Log = log.Add },
             CancellationToken.None);
 
-        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(30);
+        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(32);
         log.Should().Contain("No pending migrations.");
     }
 
@@ -304,11 +337,11 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         }
         await Task.WhenAll(taskA, taskB);
 
-        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(30);
+        (await ReadSchemaMigrationsAsync(connStr)).Should().HaveCount(32);
 
         // Across the two logs combined: exactly one "Applying 0001..." and
         // exactly one "No pending migrations." One runner applies the whole
-        // pending batch (0001 through 0030); the other sees nothing pending.
+        // pending batch (0001 through 0032); the other sees nothing pending.
         // That signature is what the advisory lock produces and nothing else does.
         var combined = logA.Concat(logB).ToList();
         combined.Count(m => m == "Applying 0001 initial_event_store.").Should().Be(1);
@@ -360,7 +393,7 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
             new MigrationRunnerOptions { ConnectionString = connStr, DryRun = true, Log = log.Add },
             CancellationToken.None);
 
-        log.Should().Contain("Dry run: 30 migration(s) pending.");
+        log.Should().Contain("Dry run: 32 migration(s) pending.");
         log.Should().Contain(m => m.EndsWith("0001 initial_event_store"));
         log.Should().Contain(m => m.EndsWith("0002 add_outbox_global_position"));
         log.Should().Contain(m => m.EndsWith("0003 initial_read_models"));
@@ -391,6 +424,8 @@ public class PostgresMigrationRunnerTests : IClassFixture<PostgresFixture>
         log.Should().Contain(m => m.EndsWith("0028 tenant_scoped_order_id_to_payment_id_key"));
         log.Should().Contain(m => m.EndsWith("0029 create_inventory_sku_registry"));
         log.Should().Contain(m => m.EndsWith("0030 widen_customer_lifetime_value"));
+        log.Should().Contain(m => m.EndsWith("0031 bind_command_intents"));
+        log.Should().Contain(m => m.EndsWith("0032 worker_health"));
 
         (await TableExistsAsync(connStr, "event_store.events")).Should().BeFalse();
         (await TableExistsAsync(connStr, "event_store.schema_migrations")).Should().BeFalse();

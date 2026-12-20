@@ -47,7 +47,7 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.DynamoDb;
 // therefore cannot serve the strongly-consistent ordered read ADR 0044 requires, so ordering rides
 // a log partition on the base table, which ConsistentRead does serve. ADR 0049 records the
 // refutation, the substrate, and the hot-partition cost it buys.
-public sealed class DynamoDbEventStore : IEventStore
+public sealed class DynamoDbEventStore : IEventStore, IEventStreamPageReader
 {
     private readonly IAmazonDynamoDB _client;
     private readonly EventTypeRegistry _registry;
@@ -243,6 +243,9 @@ public sealed class DynamoDbEventStore : IEventStore
     // reads back.
     private List<TransactWriteItem> BuildTransactionItems(long counter, IReadOnlyList<AppendRow> rows)
     {
+        // Update the aggregate high-water mark in the existing counter write.
+        // An idle status check can then skip an arbitrarily long PM-only tail.
+        var aggregate = !rows[0].StreamId.Value.StartsWith(StreamPrefixes.ProcessManagerPrefix, StringComparison.Ordinal);
         var items = new List<TransactWriteItem>(1 + (rows.Count * DynamoDbSchema.ItemsPerEvent))
         {
             new()
@@ -251,7 +254,9 @@ public sealed class DynamoDbEventStore : IEventStore
                 {
                     TableName = _options.TableName,
                     Key = CounterKey(),
-                    UpdateExpression = "SET #c = :next",
+                    UpdateExpression = aggregate
+                        ? $"SET #c = :next, {DynamoDbSchema.LastAggregateAttribute} = :next"
+                        : "SET #c = :next",
                     ConditionExpression = "#c = :current",
                     ExpressionAttributeNames = new() { ["#c"] = DynamoDbSchema.CounterValueAttribute },
                     ExpressionAttributeValues = new()
@@ -318,6 +323,7 @@ public sealed class DynamoDbEventStore : IEventStore
         item[DynamoDbSchema.PartitionKeyAttribute] =
             new AttributeValue { S = DynamoDbSchema.LogPartitionKey };
         item[DynamoDbSchema.SortKeyAttribute] = Number(position);
+        item[DynamoDbSchema.EnqueuedUtcAttribute] = Number(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         return item;
     }
 
@@ -345,6 +351,61 @@ public sealed class DynamoDbEventStore : IEventStore
             [DynamoDbSchema.TenantAttribute] =
                 new AttributeValue { S = row.Metadata.Tenant.Value.ToString("N") },
         };
+
+    public async Task<int> ReadHeadVersionAsync(StreamId stream, CancellationToken ct)
+    {
+        var result = await _client.QueryAsync(new QueryRequest
+        {
+            TableName = _options.TableName,
+            KeyConditionExpression = $"{DynamoDbSchema.PartitionKeyAttribute} = :pk",
+            ExpressionAttributeValues = new() { [":pk"] = new AttributeValue { S = stream.Value } },
+            ProjectionExpression = DynamoDbSchema.SortKeyAttribute,
+            ConsistentRead = true,
+            ScanIndexForward = false,
+            Limit = 1,
+        }, ct);
+        return result.Items.Count == 0 ? 0
+            : int.Parse(result.Items[0][DynamoDbSchema.SortKeyAttribute].N, CultureInfo.InvariantCulture);
+    }
+
+    public async Task<IReadOnlyList<EventHeader>> ReadHeadersAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+    {
+        var headers = new List<EventHeader>(range.Count);
+        await foreach (var row in VersionRows(stream, range, headersOnly: true, ct))
+        {
+            headers.Add(new EventHeader(
+                int.Parse(row[DynamoDbSchema.SortKeyAttribute].N, CultureInfo.InvariantCulture),
+                row[DynamoDbSchema.EventTypeAttribute].S,
+                _pipeline.CurrentVersionFor(row[DynamoDbSchema.TypeNameAttribute].S),
+                ReadOccurredUtc(row), long.Parse(row[DynamoDbSchema.PositionAttribute].N, CultureInfo.InvariantCulture),
+                ReadMetadata(row)));
+        }
+        return headers;
+    }
+
+    public async Task<IReadOnlyList<EventEnvelope>> ReadRangeAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+    {
+        var events = new List<EventEnvelope>(range.Count);
+        await foreach (var row in VersionRows(stream, range, headersOnly: false, ct))
+            events.Add(HydrateAggregate(row));
+        return events;
+    }
+
+    // The sort key is the stream version. BETWEEN bounds the entire query,
+    // including any continuation pages caused by DynamoDB's response limit.
+    private IAsyncEnumerable<Dictionary<string, AttributeValue>> VersionRows(
+        StreamId stream, StreamVersionRange range, bool headersOnly, CancellationToken ct)
+        => QueryPartitionAsync(
+            $"{DynamoDbSchema.PartitionKeyAttribute} = :pk AND {DynamoDbSchema.SortKeyAttribute} BETWEEN :first AND :last",
+            new()
+            {
+                [":pk"] = new AttributeValue { S = stream.Value },
+                [":first"] = Number(range.First),
+                [":last"] = Number(range.Last),
+            },
+            ct, headerProjection: headersOnly);
 
     public async Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(
         StreamId streamId,
@@ -465,7 +526,8 @@ public sealed class DynamoDbEventStore : IEventStore
         string keyCondition,
         Dictionary<string, AttributeValue> values,
         [EnumeratorCancellation] CancellationToken ct,
-        string? filterExpression = null)
+        string? filterExpression = null,
+        bool headerProjection = false)
     {
         Dictionary<string, AttributeValue>? start = null;
 
@@ -478,6 +540,16 @@ public sealed class DynamoDbEventStore : IEventStore
                     TableName = _options.TableName,
                     KeyConditionExpression = keyCondition,
                     FilterExpression = filterExpression,
+                    ProjectionExpression = headerProjection ? "#sk, #event, #type, #time, #pos, #meta" : null,
+                    ExpressionAttributeNames = headerProjection ? new()
+                    {
+                        ["#sk"] = DynamoDbSchema.SortKeyAttribute,
+                        ["#event"] = DynamoDbSchema.EventTypeAttribute,
+                        ["#type"] = DynamoDbSchema.TypeNameAttribute,
+                        ["#time"] = DynamoDbSchema.OccurredUtcAttribute,
+                        ["#pos"] = DynamoDbSchema.PositionAttribute,
+                        ["#meta"] = DynamoDbSchema.MetadataAttribute,
+                    } : null,
                     ExpressionAttributeValues = values,
                     ConsistentRead = true,
                     ScanIndexForward = true,
@@ -570,7 +642,7 @@ public sealed class DynamoDbEventStore : IEventStore
     private static AttributeValue Number(long value)
         => new() { N = value.ToString(CultureInfo.InvariantCulture) };
 
-    private Dictionary<string, AttributeValue> CounterKey()
+    internal static Dictionary<string, AttributeValue> CounterKey()
         => new()
         {
             [DynamoDbSchema.PartitionKeyAttribute] =

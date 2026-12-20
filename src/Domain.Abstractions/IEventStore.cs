@@ -5,7 +5,11 @@ public interface IEventStore
     // A receipt is part of the event append, never a separately committed cache.
     // Engines may optimize this metadata lookup without hydrating event payloads.
     async Task<bool> HasCommittedCommandAsync(StreamId streamId, string key, CancellationToken ct)
-        => (await ReadStreamAsync(streamId, 0, ct)).Any(e => e.Metadata.IdempotencyKey == key);
+        => await ReadCommandReceiptAsync(streamId, key, ct) is not null;
+
+    async Task<EventMetadata?> ReadCommandReceiptAsync(StreamId streamId, string key, CancellationToken ct)
+        => (await ReadStreamAsync(streamId, 0, ct))
+            .FirstOrDefault(e => e.Metadata.IdempotencyKey == key)?.Metadata;
 
     // Both append paths take a single stream and contiguous versions starting at
     // expectedVersion + 1. Metadata must match the stream tenant and envelope id.

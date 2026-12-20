@@ -37,10 +37,11 @@ public class InvestigationLinkTests : BunitContext
         cut.WaitForAssertion(() => reader.LastId.Should().Be(id));
     }
 
-    private sealed class Inspector : IStreamInspector
+    private sealed class Inspector : InspectorTestDouble
     {
         public string? LastId { get; private set; }
-        public Task<StreamInspectionResult> InspectStreamAsync(string id, CancellationToken ct)
+        public override Task<StreamInspectionResult> InspectStreamAsync(
+            string id, string? requestedVersion, int? upperVersion, CancellationToken ct)
         {
             LastId = id;
             return Task.FromResult(new StreamInspectionResult(StreamInspectionOutcome.Empty, []));

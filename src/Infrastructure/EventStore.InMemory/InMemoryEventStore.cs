@@ -3,7 +3,7 @@ using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Infrastructure.EventStore.InMemory;
 
-public sealed class InMemoryEventStore : IEventStore
+public sealed class InMemoryEventStore : IEventStore, IEventStreamPageReader
 {
     // One critical section covers the version check, position allocation and
     // publication of a whole batch. Readers copy under the same lock and release
@@ -37,6 +37,30 @@ public sealed class InMemoryEventStore : IEventStore
             }
         }
         return Task.CompletedTask;
+    }
+
+    public Task<int> ReadHeadVersionAsync(StreamId stream, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_gate) return Task.FromResult(_streams.TryGetValue(stream, out var rows) ? rows.Count : 0);
+    }
+
+    public async Task<IReadOnlyList<EventHeader>> ReadHeadersAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+        => (await ReadRangeAsync(stream, range, ct)).Select(e => new EventHeader(
+            e.StreamVersion, e.EventType, e.EventVersion, e.OccurredUtc, e.GlobalPosition, e.Metadata)).ToArray();
+
+    public Task<IReadOnlyList<EventEnvelope>> ReadRangeAsync(
+        StreamId stream, StreamVersionRange range, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            IReadOnlyList<EventEnvelope> result = _streams.TryGetValue(stream, out var rows) && rows.Count >= range.First
+                ? rows.GetRange(range.First - 1, Math.Min(rows.Count, range.Last) - range.First + 1)
+                : [];
+            return Task.FromResult(result);
+        }
     }
 
     public Task<IReadOnlyList<EventEnvelope>> ReadStreamAsync(

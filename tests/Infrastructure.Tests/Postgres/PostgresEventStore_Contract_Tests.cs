@@ -20,7 +20,8 @@ public class PostgresEventStore_Contract_Tests
 {
     private readonly PostgresFixture _fixture;
 
-    public PostgresEventStore_Contract_Tests(PostgresFixture fixture)
+    public PostgresEventStore_Contract_Tests(PostgresFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+        : base(output)
     {
         _fixture = fixture;
     }

@@ -1,16 +1,27 @@
 @page "/projections"
 @using EventSourcingCqrs.Projections.Infrastructure
 @inject ProjectionLagReader Reader
+@inject WorkerHealthReader HealthReader
+@implements IDisposable
 
 <PageTitle>Projection Status</PageTitle>
 
 <header class="page-heading">
     <div>
         <h1>Projection status</h1>
-        <p class="description">Compare the checkpoint for each read model with the event store head.</p>
+        <p class="description">Check dispatch, scheduled work and the progress of each read model.</p>
     </div>
     <button class="button secondary" @onclick="RefreshAsync" disabled="@loading">Refresh status</button>
 </header>
+
+@if (!loading && health is not null)
+{
+    <WorkerHealthPanel Health="health" />
+}
+else if (!loading && healthError)
+{
+    <p role="alert" class="notice mb-4">Worker health is unavailable. Check the worker configuration and database connections.</p>
+}
 
 @if (loading)
 {
@@ -35,6 +46,7 @@ else if (rows is not null)
                     <th scope="col" class="numeric">Positions Behind</th>
                     <th scope="col" class="numeric">Head</th>
                     <th scope="col" class="numeric">Checkpoint</th>
+                    <th scope="col">Last success (UTC)</th>
                 </tr>
             </thead>
             <tbody>
@@ -45,6 +57,7 @@ else if (rows is not null)
                         <td class="numeric">@row.PositionsBehind</td>
                         <td class="numeric">@row.HeadPosition</td>
                         <td class="numeric">@row.CheckpointPosition</td>
+                        <td>@LastSuccess(row.ProjectionName)</td>
                     </tr>
                 }
             </tbody>
@@ -55,19 +68,41 @@ else if (rows is not null)
 
 @code {
     private IReadOnlyList<ProjectionLag>? rows;
+    private WorkerHealth? health;
+    private readonly CancellationTokenSource lifetime = new();
+    private bool healthError;
     private bool error;
     private bool loading;
+
+    private string LastSuccess(string name)
+    {
+        if (health is null) return "Unavailable";
+        var entry = health.Consumers.FirstOrDefault(c => c.Name == name);
+        return entry?.LastSuccessUtc?.UtcDateTime.ToString("dd MMM yyyy, HH:mm:ss") ?? "No record";
+    }
 
     protected override Task OnInitializedAsync() => RefreshAsync();
 
     private async Task RefreshAsync()
     {
-        if (loading) return;
+        if (loading || lifetime.IsCancellationRequested) return;
         loading = true;
-        error = false;
+        error = healthError = false;
+        health = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            rows = await Reader.ReadAsync(CancellationToken.None);
+            try
+            {
+                health = await HealthReader.ReadAsync(timeout.Token);
+            }
+            catch (Exception) when (!lifetime.IsCancellationRequested)
+            {
+                // A failed queue read still leaves the original projection check available.
+                healthError = true;
+            }
+            rows = await Reader.ReadAsync(health?.Consumers, lifetime.Token);
         }
         catch (Exception)
         {
@@ -77,5 +112,11 @@ else if (rows is not null)
         {
             loading = false;
         }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
     }
 }

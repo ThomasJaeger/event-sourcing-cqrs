@@ -96,6 +96,10 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddSingleton<IEventStore, SqlServerEventStore>();
+        services.TryAddSingleton<IEventStreamPageReader>(sp => (IEventStreamPageReader)sp.GetRequiredService<IEventStore>());
+        services.TryAddSingleton<IBoundedEventStreamReader, BoundedHistoryReader>();
+        services.TryAddSingleton<IDispatchHealthReader, SqlServerDispatchHealthReader>();
+        services.TryAddSingleton<IScheduleHealthReader, SqlServerScheduleHealthReader>();
 
         // The companion ports, bundled exactly as AddPostgresEventStore bundles theirs. They are
         // not IEventStore members: IIdempotencyStore and IDelayQueue are Application-layer

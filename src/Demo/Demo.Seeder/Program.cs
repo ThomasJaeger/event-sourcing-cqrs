@@ -25,6 +25,16 @@ if (!known.Contains(scenario))
     return 64; // EX_USAGE
 }
 
+// The seeder has one PostgreSQL composition. A stale PostgreSQL connection
+// string must never redirect a scenario when Workers uses another provider.
+var configuredProvider = Environment.GetEnvironmentVariable("EVENT_STORE_PROVIDER");
+if (!string.IsNullOrWhiteSpace(configuredProvider)
+    && !string.Equals(configuredProvider, "Postgres", StringComparison.OrdinalIgnoreCase))
+{
+    Console.Error.WriteLine("Demo.Seeder requires EVENT_STORE_PROVIDER=Postgres and matching PostgreSQL Workers.");
+    return 78;
+}
+
 var eventStoreConnectionString = Environment.GetEnvironmentVariable("EVENT_STORE_CONNECTION_STRING");
 if (string.IsNullOrEmpty(eventStoreConnectionString))
 {

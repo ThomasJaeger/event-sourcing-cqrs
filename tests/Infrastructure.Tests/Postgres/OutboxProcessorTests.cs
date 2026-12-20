@@ -43,6 +43,12 @@ public class OutboxProcessorTests : IClassFixture<PostgresFixture>
         var processor = BuildProcessor(dataSource, dispatcher, time, maxAttempts: quarantine ? 1 : 10);
         (await processor.ProcessBatchAsync(default)).Should().Be(1);
         dispatcher.Received.Should().ContainSingle();
+        var health = new PostgresDispatchHealthReader(new NpgsqlConnectionFactory(dataSource));
+        var observed = await health.ReadDispatchAsync(null, default);
+        observed.PendingSinceUtc.Should().NotBeNull();
+        observed.Quarantined.Should().Be(quarantine ? 1 : 0);
+        observed.Attempts.Should().Be(quarantine ? 0 : 1);
+        if (!quarantine) observed.RetryAtUtc.Should().NotBeNull();
         var next = new RecordingDispatcher();
         (await BuildProcessor(dataSource, next, time).ProcessBatchAsync(default)).Should().Be(0);
         next.Received.Should().BeEmpty();

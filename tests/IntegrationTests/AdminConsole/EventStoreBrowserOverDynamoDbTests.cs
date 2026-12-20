@@ -14,22 +14,10 @@ using Xunit;
 
 namespace EventSourcingCqrs.IntegrationTests.AdminConsole;
 
-// The browser done-when (ADR 0049, "The Event Store Browser works against DynamoDB"), the twin of
-// EventStoreBrowserOverKurrentTests. The browser's read seam, IStreamInspector, reads one aggregate
-// stream through IEventStore and re-serializes payloads; it is engine-agnostic over the port, so
-// composing it over a DynamoDb-composed IEventStore and reading back an appended stream is the
-// seam-level evidence the done-when is met.
-//
-// Green on write, and declared rather than dressed up. IStreamInspector is already engine-agnostic
-// and DynamoDbEventStore already passes the shared contract suite, so nothing here is a discovery:
-// it is the done-when's evidence, and it would go red the day the browser grew an engine-shaped
-// dependency. Its Kurrent twin was green on write for the same reason and says so.
-//
-// Trade named, the same one that file names: this pins the SEAM over DynamoDbEventStore rather than
-// booting the AdminConsole host under DynamoDb. The host composing this seam on its DynamoDb arm is
-// AdminConsoleProviderCompositionTests' DynamoDb case. Together they cover the done-when: the seam
-// reads DynamoDB here, and the host composes it there.
-
+// ADRs 0049 and 0058. Exercise the actual DynamoDB reader through the inspector.
+// The initial page needs only headers. Requesting JSON separately must hydrate
+// the selected payload through the same schema used for aggregate replay.
+// AdminConsoleProviderCompositionTests covers registration in the host.
 public sealed class EventStoreBrowserOverDynamoDbTests : IAsyncLifetime
 {
     private static readonly DateTime SeedTime = new(2026, 5, 14, 12, 0, 0, DateTimeKind.Utc);
@@ -60,8 +48,8 @@ public sealed class EventStoreBrowserOverDynamoDbTests : IAsyncLifetime
             .EnsureTableAsync(CancellationToken.None);
 
         var eventStore = provider.GetRequiredService<IEventStore>();
-        var inspector = new StreamInspector(
-            eventStore, provider.GetRequiredService<JsonSerializerOptions>());
+        IStreamInspector inspector = new StreamInspector(
+            provider.GetRequiredService<IEventStreamPageReader>(), provider.GetRequiredService<JsonSerializerOptions>());
 
         var orderId = Guid.NewGuid();
         var stream = StreamId.ForAggregate<Order>(WellKnownTenants.Default, orderId);
@@ -76,6 +64,6 @@ public sealed class EventStoreBrowserOverDynamoDbTests : IAsyncLifetime
         result.Outcome.Should().Be(StreamInspectionOutcome.Found);
         result.Events.Should().ContainSingle();
         result.Events[0].EventType.Should().Be(nameof(OrderDrafted));
-        result.Events[0].PayloadJson.Should().Contain(orderId.ToString());
+        (await inspector.ReadPayloadAsync(stream.Value, 1, default)).Should().Contain(orderId.ToString());
     }
 }

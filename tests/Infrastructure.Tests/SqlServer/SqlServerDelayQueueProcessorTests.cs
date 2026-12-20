@@ -25,6 +25,20 @@ public class SqlServerDelayQueueProcessorTests : IClassFixture<SqlServerFixture>
     }
 
     [Fact]
+    public async Task Schedule_health_counts_only_active_overdue_commands()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        var now = DateTimeOffset.UtcNow;
+        await ScheduleAsync(connStr, now.AddHours(1));
+        await ScheduleAsync(connStr, now.AddMinutes(-5));
+        var reader = new SqlServerScheduleHealthReader(new SqlServerConnectionFactory(connStr));
+        var due = await reader.ReadScheduleAsync(default);
+        due.Overdue.Should().Be(1);
+        due.OldestDueUtc.Should().BeCloseTo(now.AddMinutes(-5), TimeSpan.FromMilliseconds(1));
+        due.Quarantined.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Dispatches_a_due_row_and_marks_it_dispatched()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();
@@ -101,6 +115,8 @@ public class SqlServerDelayQueueProcessorTests : IClassFixture<SqlServerFixture>
         quarantined.Should().HaveCount(1);
         quarantined[0].AttemptCount.Should().Be(1);
         quarantined[0].FinalError.Should().Contain("poison");
+        var reader = new SqlServerScheduleHealthReader(new SqlServerConnectionFactory(connStr));
+        (await reader.ReadScheduleAsync(default)).Should().Be(new ScheduleHealth(0, null, 1));
     }
 
     [Fact]

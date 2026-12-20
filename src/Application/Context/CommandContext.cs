@@ -38,8 +38,7 @@ public sealed class CommandContext : ICommandContext
 
     public required string ServiceName { get; init; }
 
-    // Non-required: only the CausedCommandBus seam sets it (ADR 0014). The
-    // user-dispatch path and the System fallback leave it null.
+    // Both authenticated callers and internal workflows can request deduplication.
     public string? IdempotencyKey { get; init; }
 
     public DateTimeOffset UtcNow() => _timeProvider.GetUtcNow();

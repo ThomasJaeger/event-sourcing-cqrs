@@ -42,6 +42,8 @@ public sealed class CdcReaderTests : IClassFixture<CdcDatabaseFixture>
         firstEvents.Select(e => e.Payload.GetType())
             .Should().Equal(typeof(OrderDrafted), typeof(OrderPlaced));
         var drafted = firstEvents[0].Payload.Should().BeOfType<OrderDrafted>().Subject;
+        firstEvents[0].EventVersion.Should().Be(2);
+        drafted.Channel.Should().Be(LegacyChangeTranslator.LegacyChannel);
         drafted.OrderId.Should().Be(LegacyChangeTranslator.OrderIdFor(FirstOrderId));
         drafted.CustomerId.Should().Be(LegacyChangeTranslator.CustomerIdFor("Ada Lovelace"));
         var placed = firstEvents[1].Payload.Should().BeOfType<OrderPlaced>().Subject;

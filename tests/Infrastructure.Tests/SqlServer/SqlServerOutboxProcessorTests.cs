@@ -43,6 +43,12 @@ public class SqlServerOutboxProcessorTests : IClassFixture<SqlServerFixture>
         var processor = NewProcessor(connStr, dispatcher, maxAttempts: quarantine ? 1 : 10, clock: clock);
         (await processor.ProcessBatchAsync(default)).Should().Be(1);
         dispatcher.Received.Should().ContainSingle();
+        var health = new SqlServerDispatchHealthReader(new SqlServerConnectionFactory(connStr));
+        var observed = await health.ReadDispatchAsync(null, default);
+        observed.PendingSinceUtc.Should().NotBeNull();
+        observed.Quarantined.Should().Be(quarantine ? 1 : 0);
+        observed.Attempts.Should().Be(quarantine ? 0 : 1);
+        if (!quarantine) observed.RetryAtUtc.Should().NotBeNull();
         // A second worker must respect the persisted retry/quarantine barrier too.
         var next = new SqlServerRecordingDispatcher();
         (await NewProcessor(connStr, next, clock: clock).ProcessBatchAsync(default)).Should().Be(0);

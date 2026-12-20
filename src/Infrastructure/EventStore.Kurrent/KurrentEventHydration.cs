@@ -12,6 +12,18 @@ namespace EventSourcingCqrs.Infrastructure.EventStore.Kurrent;
 // metadata slot, serialized with the adapter's JSON options.
 internal static class KurrentEventHydration
 {
+    // Kurrent sends an entire record even on a header read. Only the native
+    // metadata is interpreted here. The payload stays in its original bytes.
+    public static EventHeader ToHeader(
+        ResolvedEvent resolved, EventUpcasterPipeline pipeline, JsonSerializerOptions jsonOptions)
+    {
+        var record = resolved.Event;
+        var stored = ReadStoredMetadata(record.Metadata, jsonOptions);
+        return new EventHeader(checked((int)(record.EventNumber.ToUInt64() + 1)),
+            record.EventType, pipeline.CurrentVersionFor(record.EventType), stored.OccurredUtc,
+            checked((long)record.Position.CommitPosition), stored.Metadata);
+    }
+
     public static EventEnvelope ToEventEnvelope(
         ResolvedEvent resolved,
         StreamId streamId,

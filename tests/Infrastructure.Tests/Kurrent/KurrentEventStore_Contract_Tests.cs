@@ -17,7 +17,8 @@ public class KurrentEventStore_Contract_Tests
 {
     private readonly KurrentFixture _fixture;
 
-    public KurrentEventStore_Contract_Tests(KurrentFixture fixture)
+    public KurrentEventStore_Contract_Tests(KurrentFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+        : base(output)
     {
         _fixture = fixture;
     }

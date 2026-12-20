@@ -2,11 +2,10 @@ using EventSourcingCqrs.Domain.Abstractions;
 
 namespace EventSourcingCqrs.Domain.Sales.Events;
 
-// Lifts a stored version-1 OrderDrafted to the current shape, defaulting the channel a v1 row could
-// not carry to OrderDrafted.UnknownChannel. The upcaster base lives in Domain.Abstractions, so this
-// domain lineage references only domain types. Pattern from Chapter 11: Upcasting.
+// Historical v1 drafts have no channel. Preserve one if supplied by a legacy
+// migration writer that stamped a current payload with the old version.
 public sealed class OrderDraftedV1ToV2 : Upcaster<OrderDraftedV1, OrderDrafted>
 {
     public override OrderDrafted Upcast(OrderDraftedV1 from)
-        => new(from.OrderId, from.CustomerId, from.DraftedUtc, OrderDrafted.UnknownChannel);
+        => new(from.OrderId, from.CustomerId, from.DraftedUtc, from.Channel ?? OrderDrafted.UnknownChannel);
 }

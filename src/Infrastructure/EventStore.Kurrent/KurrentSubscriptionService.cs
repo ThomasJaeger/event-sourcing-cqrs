@@ -129,7 +129,7 @@ public sealed class KurrentSubscriptionService : BackgroundService
                 // checkpoint-reached signal carries the $all position past it (SQ2), so the dispatch
                 // checkpoint still advances and a reconnect does not re-scan the stretch.
                 case StreamMessage.AllStreamCheckpointReached reached:
-                    await _checkpointStore.AdvanceAsync(
+                    await _checkpointStore.AdvanceFilteredAsync(
                         CheckpointName, checked((long)reached.Position.CommitPosition), ct);
                     break;
 

@@ -220,6 +220,25 @@
 .audit-help summary, .audit-event summary { font-weight: 600; color: var(--primary); width: fit-content; }
 .audit-event details { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 14px; }
 .audit-event .payload-block { margin-top: 14px; }
+.worker-health { padding: 20px 22px; margin-bottom: 20px; display: grid; gap: 16px; }
+.worker-health [data-health="Idle"] { color: #0a684e; background: #e2f6ef; }
+.worker-health [data-health="Attention"] { color: #982c41; background: #fcecef; }
+.worker-health [data-health="Unknown"] { color: #805200; background: #fff0ca; }
+.worker-health [data-health="Processing"] { color: #31558d; background: #eaf1ff; }
+.worker-measures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 20px; }
+.worker-measures dt { color: var(--muted); font-size: .8125rem; }
+.worker-measures dd { margin: 5px 0 0; font-variant-numeric: tabular-nums; }
+.worker-measures dd:first-of-type { color: var(--ink); font-size: 1.5rem; font-weight: 650; }
+.worker-measures dd.worker-time { font-size: 1rem; line-height: 1.55; }
+.worker-measures dd.description { font-size: .8125rem; }
+@media (max-width: 960px) {
+    .worker-measures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+    .worker-health { padding: 16px; }
+    .worker-measures { gap: 14px; }
+    .worker-measures dd.worker-time { font-size: .875rem; }
+}
 .projection-table td:first-child { font-weight: 600; }
 .projection-table td.numeric { font-family: var(--mono); }
 .projection-table th { overflow-wrap: normal; }

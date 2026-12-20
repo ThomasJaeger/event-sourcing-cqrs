@@ -16,6 +16,34 @@ public class PostgresCheckpointStoreTests : IClassFixture<PostgresFixture>
     }
 
     [Fact]
+    public async Task Only_committed_forward_deliveries_refresh_the_progress_time()
+    {
+        var connStr = await _fixture.CreateMigratedDatabaseAsync();
+        await using var dataSource = NpgsqlDataSource.Create(connStr);
+        var store = new PostgresCheckpointStore(new NpgsqlReadModelConnectionFactory(dataSource));
+
+        await store.AdvanceFilteredAsync("consumer", 3, default);
+        (await store.ReadProgressAsync(default)).Single().LastSuccessUtc.Should().BeNull();
+        await AdvanceAndCommitAsync(store, dataSource, "consumer", 5);
+        var delivered = (await store.ReadProgressAsync(default)).Single();
+        delivered.LastSuccessUtc.Should().NotBeNull();
+
+        await store.AdvanceAsync("consumer", 5, default);
+        await store.AdvanceAsync("consumer", 1, default);
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await store.AdvanceAsync("consumer", 6, tx, default);
+            await tx.RollbackAsync();
+        }
+        (await store.ReadProgressAsync(default)).Single().Should().Be(delivered);
+        await store.AdvanceFilteredAsync("consumer", 7, default);
+        (await store.ReadProgressAsync(default)).Single().Should().Be(delivered with { Position = 7 });
+        await store.AdvanceAsync("consumer", 8, default);
+        (await store.ReadProgressAsync(default)).Single().LastSuccessUtc.Should().BeAfter(delivered.LastSuccessUtc!.Value);
+    }
+
+    [Fact]
     public async Task GetPositionAsync_returns_zero_when_no_checkpoint_row_exists()
     {
         var connStr = await _fixture.CreateMigratedDatabaseAsync();

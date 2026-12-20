@@ -28,6 +28,10 @@ public sealed class KurrentProviderSwitchTests : IClassFixture<KurrentProviderAp
     public KurrentProviderSwitchTests(KurrentProviderApiFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public Task Order_history_reads_the_selected_store_before_projections_run()
+        => ProviderOrderHistory.VerifyAsync(_fixture.Factory.CreateClient());
+
+    [Fact]
     public async Task Selecting_the_Kurrent_provider_appends_the_command_event_to_KurrentDB()
     {
         var client = _fixture.Factory.CreateClient();

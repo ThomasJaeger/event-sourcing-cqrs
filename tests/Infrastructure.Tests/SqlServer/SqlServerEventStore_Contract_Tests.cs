@@ -22,7 +22,8 @@ public class SqlServerEventStore_Contract_Tests
 {
     private readonly SqlServerFixture _fixture;
 
-    public SqlServerEventStore_Contract_Tests(SqlServerFixture fixture)
+    public SqlServerEventStore_Contract_Tests(SqlServerFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+        : base(output)
     {
         _fixture = fixture;
     }

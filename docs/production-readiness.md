@@ -36,11 +36,10 @@ to new writes. Upgrading cannot reconstruct missing history or correct past deci
 
 ## Upgrading a running system
 
-Version 1.2.0 uses the same migrations and stored event formats as v1.1.0.
-If v1.1.0 is already deployed, keep the password hash and database settings.
-The [host upgrade notes](../README.md#upgrading-an-existing-deployment) explain
-how to enable and verify the link from Web to AdminConsole. The schema changes
-below apply to installations coming from v1.0.0.
+Version 1.3.0 changes command receipts, worker observations and aggregate schema
+registration. The [migration table](../README.md#upgrading-an-existing-deployment)
+lists the scripts in each provider's upgrade path. Plan one cutover for all writers.
+An older process can bypass request binding and write receipts with unknown inputs.
 
 1. **Rehearse on a restored copy.** Back up the event store and its companion state together.
    Include the PostgreSQL `write_side` SKU registry, read models and checkpoints, command
@@ -52,22 +51,31 @@ below apply to installations coming from v1.0.0.
    compare suspect receipt and scheduled-command keys with original requests and event
    metadata. If an old client substituted characters, the original key cannot be inferred
    from the converted value. Reconcile the effect before submitting that request again.
-3. **Quiesce the deployment.** Drain traffic, stop old API, Web, Workers, AdminConsole and
-   seeder instances, and take a coordinated recovery point. Allow time, disk and transaction
-   log space for the SQL Server clustered key rebuild. Retain the old binaries with the backup.
-4. **Run one upgraded Workers instance.** When upgrading from v1.0.0, configure the
-   [operator password hash](../README.md#running-it) for Web and AdminConsole. Workers applies
-   [PostgreSQL 0029](../migrations/0029_create_inventory_sku_registry.sql) and
-   [0030](../migrations/0030_widen_customer_lifetime_value.sql) for every provider and
-   [SQL Server 0007](../migrations/sqlserver/0007_exact_idempotency_keys.sql) for SQL Server
-   event stores. Workers begins processing after migration. Review pending work before starting
-   it. Check the migration logs and verify the next startup has nothing pending.
-5. **Verify before reopening traffic.** Check the expected tenant, stream tail and read model
-   for a known transaction. Retry the same logical command with its original key and verify a
-   single effect. Confirm both scheduled work and the event feed make progress. Roll out the
-   remaining upgraded instances together. If recovery requires the older schema, stop writes,
-   preserve any new events and reconcile them against the recovery point before restoring.
-   A binary downgrade alone can reintroduce key collisions.
+3. **Drain and stop writers.** Finish active workflows where possible. Reconcile uncertain
+   acknowledgements, missing completion rows, in-flight timeouts and quarantines against
+   the stored effects. Stop Web, API, Workers, AdminConsole and seeders. Take a coordinated
+   recovery point. Keep the old binaries with the backup. Allow disk and transaction log
+   space for the key backfill and new index.
+4. **Start one upgraded Workers instance.** It applies PostgreSQL 0031 and 0032, plus
+   SQL Server 0008 and 0009 on a SQL Server event store. Earlier installations also
+   receive the preceding migrations. Workers starts processing immediately afterward.
+   Confirm that a second startup sees no pending scripts. Use the
+   [operator password settings](../README.md#running-it) when upgrading from v1.0.0.
+5. **Verify before reopening traffic.** Compare a known order, stream tail and tenant
+   with the backup. Send a new keyed adjustment twice on a test tenant. Verify one
+   adjustment and an HTTP 409 for changed inputs. Check `Workers --status`, schedule
+   delivery and consumer progress. Roll out the remaining hosts together. If a rollback
+   is necessary, stop writes, preserve new events and reconcile them against the
+   recovery point before restoring.
+
+A pre-upgrade completion row has no verifiable request body. The migration reserves
+its tenant and key with a null fingerprint. A retry returns `IDEMPOTENCY_UNVERIFIED`.
+Check the original stream and any external effect before deciding whether a new
+operation is necessary. Never recycle older keys. An older event without a completion
+row requires special care, particularly when the event store and companion database
+are restored separately. A stream receipt alone cannot prevent reuse on a different
+target. Preserve `event_store.command_intents` with the event store across restores
+and retention jobs.
 
 For a PostgreSQL event store the following read-only query identifies streams to inspect.
 It scans history, so run it on the restored copy first. It relies on the existing unique
@@ -93,11 +101,27 @@ receipt or advance a checkpoint to make a discrepancy disappear.
 
 ## Operating the system
 
-* Alert on the age of the oldest pending event, overdue commands, quarantine counts and
-  stalled consumers. Check progress against events that consumer handles. A global head can
-  include work the consumer will never receive. In the ordered relational outbox one failed
-  position can hold up other tenants. Follow [ADR 0055](adr/0055-command-and-workflow-recovery.md)
-  to recover the original position after fixing the cause.
+Open **Projections** in Admin and choose **Refresh status**, or run
+[Workers in status mode](../README.md#checking-worker-health) from a monitoring process.
+These are point-in-time observations across stores. Poll at a cadence appropriate for
+the service and alert separately if the check itself fails.
+
+| Observation | Action |
+| --- | --- |
+| Idle with old success times | Check for eligible work before intervening. Future timers and unrelated events can leave checkpoints unchanged. |
+| Dispatch age at or above the alert threshold | Inspect the first pending position, attempt count and retry time. Check consumer errors and dependencies. The oldest unsent event keeps aging through retry backoff. |
+| Overdue commands | Inspect the oldest due time, the delay processor and its dependencies. Cancelled, completed and future commands are excluded. |
+| Quarantined event | Ordered dispatch can block later positions across tenants. Correct the cause and recover the original position as described in [ADR 0055](adr/0055-command-and-workflow-recovery.md). |
+| Quarantined command | Reconcile its side effects before recovery. Other scheduled commands may continue. |
+| Unknown feed age | Inspect the native subscription and checkpoint. A legacy DynamoDB log item may lack an arrival time. A long filtered stretch may exhaust the bounded read. |
+| No record of success | The consumer may have no deliveries yet. Pre-upgrade checkpoints have no recorded success time until a new delivery commits. |
+
+Set `WorkerHealth__AlertAfterSeconds` to a positive integer on Workers and Admin.
+The default is 60 seconds. Quarantines always need attention. A failed observation
+cannot establish that the worker is healthy. Use synchronized clocks across hosts,
+especially for the DynamoDB producer timestamp. Avoid using backlog status as a
+restart policy. A dependency outage can affect every worker at once.
+
 * A newly created DynamoDB stream may still be enabling at startup. Repeated
   `DynamoDB Streams unavailable` errors signal degraded delivery. Check that the table
   has a stream enabled and Workers can list, describe and read it. Verify that the
@@ -137,7 +161,7 @@ Expect one cancellation, one void, ten releases, zero reserved and 25 on hand. C
 event streams and the read models independently. This exercise crosses a dispatch window
 and checks recovery from retries at several stages of a workflow.
 
-### What the December 2026 rehearsal covered
+### What the v1.3.0 rehearsal covered
 
 The Linux rehearsal used .NET SDK 10.0.405 and runtime 10.0.16 with disposable
 PostgreSQL 16.6, SQL Server 2019, KurrentDB 26.0.2 and LocalStack 4.14.0 databases.
@@ -151,95 +175,83 @@ provider recorded 24 adjustments from the 72 submissions, and the projected tota
 matched the two histories. Simulating a lost command-cache entry on disposable data
 let two overlapping retries repair it without another event.
 
-The upgrade checks started from populated databases at PostgreSQL 0029 and SQL Server
-0006. The PostgreSQL recovery check interrupted both listeners on each worker, delayed
-the workflow's follow-up writes, then ran all three scenarios twice. The feed drained
-without quarantine, and restarting Workers left the event count unchanged. These
-checks establish behavior under the exercised faults. Set throughput and recovery
-targets against the real workload and deployment.
+The upgrade checks started with populated v1.2.0 databases at PostgreSQL 0030 and
+SQL Server 0007. Both retained the original events and reserved existing command
+receipts. A fresh adjustment succeeded once. Changing its quantity on retry returned
+HTTP 409. Both listeners on each PostgreSQL worker reconnected after interruption.
+The feed drained without quarantine and restarting Workers left the event count
+unchanged.
+
+On PostgreSQL, KurrentDB and DynamoDB, a browser followed a cancelled order from
+Orders to Admin and compared versions four and five. While a worker was stopped,
+version 20 of another stream arrived. Paging kept the capture at 19 until refresh.
+Admin and `Workers --status` reported the pending work after the test threshold
+of one second. Restarting the worker cleared both alerts.
+
+See the [verification report](https://github.com/ThomasJaeger/event-sourcing-cqrs/releases/download/v1.3.0/verification-v1.3.0.json)
+for test counts, environments and memory observations. Set throughput, alerting and
+recovery targets against the real workload and deployment.
 
 ## Architecture priorities
 
-These are proposed changes for deployments that need stronger guarantees. Each
-has a test that an adopter can run before relying on it.
+Version 1.3.0 implements the four changes below. [ADR 0058](adr/0058-command-identity-inspection-and-progress.md)
+describes their guarantees, limits and extension points.
 
 ### 1. Detect conflicting retries
 
-[Command deduplication](../src/Application/Pipelines/IdempotencyBehavior.cs) looks
-up a tenant and key before invoking a handler. A caller can reuse a key with a
-different target or amount and receive success for a change that never happened.
-The [stream receipt](adr/0055-command-and-workflow-recovery.md) protects the
-original aggregate during recovery. A different aggregate has its own stream.
+The first authorized request binds its exact tenant and key to its effective actor,
+authorization mode, command type and normalized inputs. A changed target, amount or
+actor conflicts before the handler can run. A matching retry can recover from a
+missing completion row using the fingerprint stored in the event.
 
-For clients that cannot guarantee key reuse rules, bind each key to the actor,
-command type, target and normalized business inputs. Decide who owns the key
-before allowing concurrent work on different streams. Preserve the association
-with the committed effect so cache repair can distinguish a retry from a conflict.
-Exclude transport values such as the time of the retry.
-
-**Acceptance test.** Submit the same adjustment twice, then change the quantity
-and the target separately. The identical retry must have one effect. Each changed
-request must return a conflict. Repeat with concurrent first submissions and
-after an interruption between append and cache update. A second tenant can use
-the same key independently.
+The [HTTP tests](../tests/IntegrationTests/Commands/Fulfillment/CommandIntentTests.cs)
+cover concurrent first submissions, changed inputs, lost completion, repair and
+tenant isolation. The [storage tests](../tests/Infrastructure.Tests/CommandClaimContract.cs)
+race 24 different first claims against both relational stores.
 
 ### 2. Bound the work behind an inspector page
 
-The [event list](../src/Hosts/AdminConsole/Components/Browser/StreamEvents.razor)
-displays eight events at a time. The [inspector](../src/Hosts/AdminConsole/Browser/StreamInspector.cs)
-reads from the start of the stream and serializes every payload before displaying
-the first page. The 500-event limit applies to order reconstruction. It leaves
-the initial read and serialization unbounded.
+The [inspector](../src/Hosts/AdminConsole/Browser/StreamInspector.cs) captures the
+stream head and requests a range of at most eight headers. Paging preserves the
+captured head. Selecting **JSON** loads a single interpreted event. **Change**
+separately reconstructs a bounded order prefix. Full aggregate replay continues
+to read the complete stream.
 
-Add a version range and captured upper version to the inspection read path.
-Load payloads on demand and keep full replay available to the aggregate repository.
-The [bounded PostgreSQL history reader](../src/Infrastructure/EventStore.Postgres/PostgresBoundedEventStreamReader.cs)
-already shows how to fetch one extra row to detect another page.
-
-**Acceptance test.** Open the last page of a long stream, append an event, then
-page backwards. Verify stable versions without omissions or repeats. Record rows
-read, response bytes and peak memory at two different stream lengths. Check the
-work per page stays within a fixed budget on each supported provider.
+The [provider contract](../tests/EventStore.ContractTests/EventStoreContractTests.cs)
+compares 32 and 2,048 events. It records header count, serialized header bytes and
+managed allocations for a warmed page read. It also appends between pages.
+[Navigation tests](../tests/Hosts.AdminConsole.Tests/Components/StreamInspectorPageTests.cs)
+check every version in a capture, refresh, missing rows and the maximum version.
+A [bounded prefix](../src/Infrastructure/Versioning/BoundedHistoryReader.cs) gives
+SQL Server, KurrentDB and DynamoDB the same order-history limit as PostgreSQL.
+The [history tests](../tests/Infrastructure.Tests/Versioning/BoundedHistoryReaderTests.cs)
+verify ownership checks, missing rows and cancellation.
 
 ### 3. Distinguish a quiet system from a blocked worker
 
-[Projection status](../src/Projections/Infrastructure/ProjectionLagReader.cs)
-reports the distance between a checkpoint and the global head. A projection
-can ignore events. Meanwhile, one [failed outbox event](../src/Infrastructure/EventStore.Postgres/OutboxProcessor.cs)
-can hold up later positions for every tenant on that database.
-
-Expose the oldest pending dispatch age, overdue scheduled work, quarantine
-count and last successful consumer progress to operators. Keep the ordered
-dispatch rule intact. Use the age of eligible work to decide when to alert.
-
-**Acceptance test.** Leave an idle deployment running, then hold one eligible
-event in retry while another tenant writes. Only the second case should alarm.
-Recover the failed position and verify both tenants catch up without advancing
-a checkpoint by hand.
+[Worker health](../src/Projections/Infrastructure/WorkerHealthReader.cs) uses pending
+and overdue ages, plus quarantine counts. The
+[two-tenant recovery test](../tests/Workers.Tests/WorkerHealthIntegrationTests.cs)
+starts a real worker with separate PostgreSQL databases, interrupts a projection,
+appends for a second tenant and verifies ordered recovery without changing a checkpoint.
+[Checkpoint tests](../tests/Projections.Tests/PostgresCheckpointStoreTests.cs) cover
+duplicates, filtered positions and a rolled-back transaction.
 
 ### 4. Keep event readers in sync across hosts
 
-[Api](../src/Hosts/Api/Program.cs), [Workers](../src/Hosts/Workers/WorkersHostFactory.cs)
-and [AdminConsole](../src/Hosts/AdminConsole/Program.cs) each register aggregate
-event types and upcasters. A schema change can reach one host before the other
-two. A shared registration function for the aggregate schema would keep these
-lists together while leaving transport, provider and process-manager choices
-in the individual hosts.
-
-**Acceptance test.** Load the same historical fixtures through each host's
-registered pipeline. Compare storage names, current versions and interpreted
-values, including the version 1 order draft. Keep process-manager events in
-their separate registry.
+[AggregateEventSchema](../src/Application/AggregateEventSchema.cs) registers aggregate
+event types and upcasters. API, Workers, Admin and the seeder share it. The standalone
+migration demo uses its Sales subset. Process-manager registrations stay separate.
+The [host parity tests](../tests/IntegrationTests/Parity/AggregateEventSchemaTests.cs)
+compare storage names, versions and interpreted drafts, including legacy channel data.
 
 ## Decisions for another industry
 
 **Which operation owns a retry key?** Generate one opaque key per logical request, unique
-within the tenant. An ASCII UUID works for the HTTP `Idempotency-Key` header. Retain the
-same actor, command, target, payload and key on retry. The cache matches tenant and key.
-It does not compare the request body. Accidental reuse can silently skip a different
-operation. If clients cannot enforce this contract, persist and compare a request fingerprint
-and the result before accepting shared keys. Stream receipts alone do not cover an external
-charge, a second aggregate or an email.
+within its tenant. An ASCII UUID works for the HTTP `Idempotency-Key` header. Retain
+the same actor, command, target, inputs and key on retry. Use a fresh key when correcting
+a rejected input. Plan retention and ownership of command bindings as durable business
+data. An external charge, a second aggregate or an email needs its own recovery strategy.
 
 **What makes a business action final?** Sales uses USD. The fulfillment example supplies
 a placeholder payment method, and returns void an authorization. Define rounding, capture,

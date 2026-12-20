@@ -165,7 +165,7 @@ public sealed class OrderFulfillmentProcessManagerHandler :
         {
             var latePayment = await _payments.LoadAsync(e.PaymentId, ct);
             if (latePayment?.Status == PaymentStatus.Authorized)
-                await _bus.SendAsync(new VoidPayment(e.PaymentId, "Late authorization after cancellation."),
+                await _bus.SendAsync(new VoidPayment(e.PaymentId, OrderFulfillmentCompensation.VoidReason),
                     context.Metadata, Actor,
                     IdempotencyKeys.ForProcessManager(stream, OrderFulfillmentSteps.VoidPayment), ct);
             return;

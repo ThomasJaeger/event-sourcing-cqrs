@@ -174,6 +174,21 @@ public sealed class OrderCreatePageTests : BunitContext
     }
 
     [Fact]
+    public void A_retry_key_conflict_keeps_the_input_and_does_not_suggest_a_concurrency_retry()
+    {
+        stubApiClient.EnqueueCommandResult(typeof(DraftOrder), new CommandAcceptedResponse(DateTime.UtcNow));
+        stubApiClient.SeedCommandFailure<AddOrderLine>(new ApiIdempotencyException(
+            "IDEMPOTENCY_UNVERIFIED", "Reconcile the original request."));
+        var cut = Render<OrderCreatePage>();
+        AdvanceToLineItems(cut);
+        AddLine(cut, "SKU-1", "1", "10");
+
+        cut.Markup.Should().Contain("Reconcile the original request.").And.Contain("No line items yet");
+        cut.Find("#skuInput").GetAttribute("value").Should().Be("SKU-1");
+        stubApiClient.CapturedCommands.Select(c => c.Command).OfType<AddOrderLine>().Should().ContainSingle();
+    }
+
+    [Fact]
     public void AddOrderLine_dispatches_a_fresh_idempotency_key_per_call()
     {
         stubApiClient.EnqueueCommandResult(typeof(DraftOrder), new CommandAcceptedResponse(DateTime.UtcNow));

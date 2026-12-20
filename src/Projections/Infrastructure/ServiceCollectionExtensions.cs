@@ -6,6 +6,14 @@ namespace EventSourcingCqrs.Projections.Infrastructure;
 
 public static class ServiceCollectionExtensions
 {
+    public static IServiceCollection AddWorkerHealth(this IServiceCollection services, string? alertAfterSeconds)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(WorkerHealthPolicy.FromSeconds(alertAfterSeconds));
+        services.TryAddSingleton<WorkerHealthReader>();
+        return services;
+    }
+
     // Registers a projection and its consumer-side forwardings: the TProjection
     // singleton, the IProjection forwarding (for the replayer and the
     // AdminConsole dashboard), and one IEventHandler<TEvent> forwarding per

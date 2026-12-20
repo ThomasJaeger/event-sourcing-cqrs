@@ -58,9 +58,10 @@ Use the events actually recorded for the order you are demonstrating.
 
 ## An optional CQRS recovery demonstration
 
-Open **Projections** and choose **Refresh status** to inspect the event-store head
-and each checkpoint. A zero gap is a valid result. A gap can include positions
-that the projection intentionally skips.
+Open **Projections** and choose **Refresh status**. After the demo settles, look
+for **Idle**, zero quarantines and no overdue commands. Check the last successful
+dispatch and the last success time for each projection. A projection can skip
+unrelated events, so its checkpoint can trail the head even on an idle system.
 
 **Rebuild** clears and replays one tenant’s order-throughput buckets up to the captured
 checkpoint. Review the tenant and confirm only when you intend to change that read model.
@@ -83,12 +84,16 @@ window, so old sample orders may have no current reading even after a successful
 - Audit pages show up to 50 rows, newest global position first. Paging retains a captured
   upper position. Refreshing or applying filters captures a new boundary. The row limit
   does not bound the database work needed to find matching tenants or actors.
-- The bounded history reader fetches at most 501 rows to enforce a 500-event limit.
-  The event inspector reuses its existing stream capture and applies the same limit to
-  state reconstruction. For incomplete or oversized histories, inspect the available
-  events and metadata individually.
-- The bounded history reader, audit explorer and workflow trace currently support
-  PostgreSQL. Other providers report unavailable capabilities in the UI.
+- The history reader limits comparisons to 500 events. PostgreSQL checks for an
+  extra row. Other providers capture the head before reading the requested prefix.
+  The event inspector fetches up to eight headers per page and pins the upper version.
+  Choose **Earlier** or **Later** to move through the capture and **Refresh to latest**
+  to include new events. **JSON** loads just the selected event. **Change** reads
+  the prefix needed for that comparison on orders with at most 500 events.
+  Metadata and individual payloads remain available on longer streams.
+- The Orders workspace supports history on all four event stores. Admin can compare
+  orders on PostgreSQL, KurrentDB and DynamoDB. Audit and workflow tracing require
+  PostgreSQL. For SQL Server, check worker health with `Workers --status`.
 - Malformed metadata can prevent an audit page from loading. The UI reports the failure.
   Retained events support an audit trail without implying regulatory certification or
   cryptographic tamper evidence.

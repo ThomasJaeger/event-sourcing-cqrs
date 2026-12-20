@@ -32,6 +32,7 @@ internal sealed class KurrentContractBackend : IEventStoreContractBackend, IUpca
     }
 
     public IEventStore Store { get; }
+    public IDispatchHealthReader Health => _provider.GetRequiredService<IDispatchHealthReader>();
 
     public static async Task<KurrentContractBackend> CreateAsync(KurrentFixture fixture)
     {

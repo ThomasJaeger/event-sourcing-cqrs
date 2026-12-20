@@ -8,7 +8,7 @@ namespace EventSourcingCqrs.Application.Queries.Sales;
 // No repository save, command dispatch, or projection replay runs on this path.
 public sealed class OrderHistoryReader
 {
-    public const int MaxEvents = 500;
+    public const int MaxEvents = StreamVersionRange.MaxCount;
     private readonly IBoundedEventStreamReader _reader;
 
     public OrderHistoryReader(IBoundedEventStreamReader reader)

@@ -118,6 +118,16 @@ public sealed class ApiClientWireParseTests
         ex.Message.Should().Contain("already shipped");
     }
 
+    [Theory]
+    [InlineData("IDEMPOTENCY_CONFLICT")]
+    [InlineData("IDEMPOTENCY_UNVERIFIED")]
+    public async Task Response_409_for_a_retry_key_preserves_the_operator_action(string code)
+    {
+        var sut = BuildClient(HttpStatusCode.Conflict, $$"""{"code":"{{code}}","message":"Check the request."}""");
+        var act = () => sut.SendCommandAsync(SampleCommand(), "key-1", CancellationToken.None);
+        (await act.Should().ThrowAsync<ApiIdempotencyException>()).Which.Code.Should().Be(code);
+    }
+
     [Fact]
     public async Task Response_409_throws_concurrency_with_expected_version()
     {

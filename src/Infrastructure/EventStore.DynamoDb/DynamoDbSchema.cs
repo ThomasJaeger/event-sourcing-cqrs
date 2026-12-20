@@ -22,6 +22,8 @@ internal static class DynamoDbSchema
     // current value, which is what serializes position assignment.
     public const string CounterPartitionKey = "$counter";
     public const string CounterValueAttribute = "current";
+    public const string LastAggregateAttribute = "last_aggregate";
+    public const string EnqueuedUtcAttribute = "enqueued_utc";
 
     // The global feed: one row per committed event, sort key = global position.
     public const string LogPartitionKey = "$log";

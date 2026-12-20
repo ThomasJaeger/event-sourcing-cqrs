@@ -106,7 +106,7 @@
                     ? ex.Message
                     : "The shipping address could not be saved.";
         }
-        catch (ApiBusinessRuleException ex)
+        catch (ApiCommandRejectedException ex)
         {
             failureMessage = ex.Message;
         }

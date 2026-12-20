@@ -1,0 +1,89 @@
+@using EventSourcingCqrs.Projections.Infrastructure
+
+<section class="panel worker-health" aria-labelledby="worker-heading">
+    <div class="panel-heading">
+        <div class="title-line">
+            <h2 id="worker-heading">Worker health</h2>
+            <span class="status" data-health="@Health.Status" role="status">@Health.Status</span>
+        </div>
+        <p class="description">Checked @Timestamp(Health.ObservedUtc)</p>
+    </div>
+    <dl class="worker-measures">
+        <div>
+            <dt>Oldest pending dispatch</dt>
+            <dd>@(Health.Dispatch.Incomplete ? "Unknown" : Duration(Health.OldestDispatchAge))</dd>
+            <dd class="description">@Health.Dispatch.Source</dd>
+        </div>
+        <div>
+            <dt>Overdue commands</dt>
+            <dd>@Health.Scheduled.Overdue</dd>
+            <dd class="description">@(Health.OldestOverdueAge is null ? "None due" : $"Oldest {Duration(Health.OldestOverdueAge)} overdue")</dd>
+        </div>
+        <div>
+            <dt>Quarantined</dt>
+            <dd>@((Health.Dispatch.Quarantined ?? 0) + Health.Scheduled.Quarantined)</dd>
+            <dd class="description">
+                @if (Health.Dispatch.Quarantined is { } count)
+                {
+                    <span>@Count(count, "event") · </span>
+                }
+                @Count(Health.Scheduled.Quarantined, "command")
+            </dd>
+        </div>
+        <div>
+            <dt>Last successful dispatch</dt>
+            <dd class="worker-time">@Timestamp(Health.Dispatch.LastSuccessUtc)</dd>
+        </div>
+    </dl>
+    @if (Health.Dispatch.PendingPosition is { } position)
+    {
+        <p class="description">
+            First pending position @position
+            @if (Health.Dispatch.Attempts is > 0 and { } attempts)
+            {
+                <span> · @Count(attempts, "failed attempt")</span>
+            }
+            @if (Health.Dispatch.RetryAtUtc is { } retry)
+            {
+                <span> · Retry due @Timestamp(retry)</span>
+            }
+        </p>
+    }
+    @if (Health.Dispatch.Quarantined > 0)
+    {
+        <p role="alert" class="notice">An outbox event is quarantined. Later positions are blocked across tenants. Reconcile the failed event before resuming dispatch.</p>
+    }
+    @if (Health.Scheduled.Quarantined > 0)
+    {
+        <p role="alert" class="notice">Scheduled commands exhausted their retries. Review their outcomes before resubmitting.</p>
+    }
+    @if (Health.OldestDispatchAge >= Health.AlertAfter || Health.OldestOverdueAge >= Health.AlertAfter)
+    {
+        <p role="alert" class="notice">Work has waited at least @Duration(Health.AlertAfter). Check the worker and its dependencies. Leave checkpoints in place during recovery.</p>
+    }
+    @if (Health.Dispatch.Incomplete)
+    {
+        <p class="notice">The feed could not confirm the oldest pending time. Check the subscription and its checkpoint.</p>
+    }
+    <p class="description">Alerts start after @Duration(Health.AlertAfter) of pending or overdue work. Quarantines need immediate review. Quiet consumers can have old checkpoints.</p>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WorkerHealth Health { get; set; } = null!;
+
+    private static string Count(long count, string singular)
+        => $"{count} {singular}{(count == 1 ? "" : "s")}";
+
+    private static string Timestamp(DateTimeOffset? value)
+        => value?.UtcDateTime.ToString("dd MMM yyyy, HH:mm:ss 'UTC'") ?? "No record";
+
+    private static string Duration(TimeSpan? value) => value switch
+    {
+        null => "None",
+        { TotalDays: >= 1 } age => $"{age.Days}d {age.Hours}h",
+        { TotalHours: >= 1 } age => $"{age.Hours}h {age.Minutes}m",
+        { TotalMinutes: >= 1 } age => $"{age.Minutes}m {age.Seconds}s",
+        { TotalSeconds: < 1 } => "<1s",
+        { } age => $"{age.Seconds}s",
+    };
+}

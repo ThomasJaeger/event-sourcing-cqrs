@@ -25,6 +25,13 @@ public class SqlServerIdempotencyStoreTests : IClassFixture<SqlServerFixture>
     }
 
     [Fact]
+    public async Task First_claim_is_atomic_tenant_scoped_and_uses_the_exact_key()
+    {
+        var store = await NewStoreAsync();
+        await CommandClaimContract.VerifyAsync(store);
+    }
+
+    [Fact]
     public async Task Cache_lookup_does_not_conflate_case_or_trailing_spaces()
     {
         var store = await NewStoreAsync();

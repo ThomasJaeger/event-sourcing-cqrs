@@ -22,6 +22,9 @@ namespace EventSourcingCqrs.ProcessManagers.OrderFulfillment;
 // never scheduled (the AwaitingInventory entries into CompensateWithReleases).
 public sealed class OrderFulfillmentCompensation
 {
+    // Both recovery paths dispatch the same payment step with the same retry key.
+    internal const string VoidReason = "Order fulfillment voided the authorized payment during compensation.";
+
     private static readonly SystemActor Actor = SystemActors.OrderFulfillment;
 
     private readonly ICausedCommandBus _bus;
@@ -67,7 +70,7 @@ public sealed class OrderFulfillmentCompensation
 
         await ReleaseReservationsAsync(pm, causing, ct);
         await _bus.SendAsync(
-            new VoidPayment(pm.PaymentId, "Order fulfillment voided the authorized payment during compensation."),
+            new VoidPayment(pm.PaymentId, VoidReason),
             causing, Actor, IdempotencyKeys.ForProcessManager(pm.StreamId, OrderFulfillmentSteps.VoidPayment), ct);
         pm.RequestVoid(reason);
         pm.CompleteAsCancelled();
