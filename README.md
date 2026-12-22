@@ -12,6 +12,11 @@ To follow the book against its original code, use the
 [v1.0.0 tag](https://github.com/ThomasJaeger/event-sourcing-cqrs/tree/v1.0.0).
 Development continues on `main`.
 
+A [Rust implementation](https://github.com/ThomasJaeger/event-sourcing-cqrs-rs) lives in its
+own repository. It has an API host and a Workers host, and no Web host or AdminConsole of its own.
+It writes the same event JSON and uses the same database schemas, so hosts of both editions can
+share a store.
+
 ## What's new in v1.3.0
 
 - **Command retries.** Repeating an inventory adjustment with the same key and inputs
